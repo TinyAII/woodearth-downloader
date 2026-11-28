@@ -12,13 +12,22 @@ android {
         applicationId = "com.woodearth.downloader"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 打开 R8：material-icons-extended 不裁的话安装包会到 70MB 量级
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // 现阶段用 debug keystore 签名：已装 debug 包的设备可以直接覆盖升级。
+            // 对外正式发布前要换成自己的 release keystore（换签名后老用户必须重装一次）。
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

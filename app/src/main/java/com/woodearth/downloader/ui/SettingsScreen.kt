@@ -1,6 +1,10 @@
 package com.woodearth.downloader.ui
 
 import androidx.compose.foundation.background
+import com.woodearth.downloader.core.update.UpdateCenter
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -233,6 +237,8 @@ fun SettingsScreen() {
 
             SettingLine(title = "版本", value = version)
             Line()
+            UpdateLine()
+            Line()
             SettingLine(
                 title = "下载位置",
                 desc = "系统「下载」目录，可在文件管理器中找到",
@@ -313,10 +319,16 @@ private fun SectionLabel(text: String) {
 
 /** 一行设置：标题 + 说明在左，当前值靠右。 */
 @Composable
-private fun SettingLine(title: String, desc: String? = null, value: String) {
+private fun SettingLine(
+    title: String,
+    desc: String? = null,
+    value: String,
+    onClick: (() -> Unit)? = null,
+) {
     Row(
         Modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(top = 12.dp, bottom = 10.dp),
         verticalAlignment = Alignment.Top
     ) {
@@ -335,6 +347,34 @@ private fun SettingLine(title: String, desc: String? = null, value: String) {
             color = Accent
         )
     }
+}
+
+/** 「检查更新」一行：右侧实时显示状态，点一下重新查。 */
+@Composable
+private fun UpdateLine() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val info by UpdateCenter.info.collectAsStateWithLifecycle()
+    val checking by UpdateCenter.checking.collectAsStateWithLifecycle()
+    val checked by UpdateCenter.checked.collectAsStateWithLifecycle()
+    val error by UpdateCenter.error.collectAsStateWithLifecycle()
+
+    val (text, color) = when {
+        checking -> "检查中…" to TextSub
+        info != null -> "v${info?.latestVersion} 可更新" to Accent
+        error != null -> "检查失败" to Danger
+        checked -> "已是最新" to TextSub
+        else -> "点此检查" to TextSub
+    }
+
+    SettingLine(
+        title = "检查更新",
+        desc = "打开 App 时会自动查一次，这里可以手动重查",
+        value = text,
+        onClick = {
+            if (!checking) scope.launch { UpdateCenter.check(context) }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

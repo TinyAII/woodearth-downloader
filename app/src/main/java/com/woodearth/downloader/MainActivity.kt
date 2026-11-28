@@ -43,6 +43,8 @@ import com.woodearth.downloader.ui.DownloadsScreen
 import com.woodearth.downloader.ui.PluginDrawer
 import com.woodearth.downloader.ui.PluginWorkspaceScreen
 import com.woodearth.downloader.ui.PluginsScreen
+import com.woodearth.downloader.core.update.UpdateCenter
+import com.woodearth.downloader.ui.UpdateDialog
 import com.woodearth.downloader.ui.SettingsScreen
 import com.woodearth.downloader.ui.TaskDetailScreen
 import com.woodearth.downloader.ui.TextMain
@@ -149,6 +151,10 @@ private val TABS = listOf(
 private fun AppRoot(initialTab: Int = 0) {
     var tab by remember { mutableIntStateOf(initialTab.coerceIn(0, TABS.lastIndex)) }
 
+    // 启动查一次更新。接口规范要求静默处理，失败不弹窗。
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { UpdateCenter.check(ctx) }
+
     // 抽屉只在插件页有意义；切到别的页签时收起，避免从「管理插件」回来时它还盖着
     LaunchedEffect(tab) {
         if (tab != 0) WorkspaceState.drawerOpen = false
@@ -203,5 +209,8 @@ private fun AppRoot(initialTab: Int = 0) {
 
         // 任务详情盖在最上层（含底部导航），所以和抽屉一样画在 Scaffold 之后
         TaskDetailScreen()
+
+        // 更新弹窗在最顶上
+        UpdateDialog()
     }
 }

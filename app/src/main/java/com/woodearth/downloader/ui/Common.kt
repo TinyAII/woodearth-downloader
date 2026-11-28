@@ -180,7 +180,8 @@ fun SegmentBar(
         val segments = task.segments
         if (segments.isEmpty()) return@Canvas
         val n = segments.size
-        val gap = if (n > 64) 0.5.dp.toPx() else 1.5.dp.toPx()
+        // 段太多时间隙会把整条压成虚线，反而像坏了；超过 32 段就不留缝
+        val gap = if (n >= 32) 0f else 1.5.dp.toPx()
         val slot = (size.width - gap * (n - 1)) / n
         segments.forEach { seg ->
             val x = seg.index * (slot + gap)
