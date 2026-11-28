@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Android 构建产物
+*.apk
+*.aab
+*.ap_
+*.dex
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE / 语言服务
+.idea/
+*.iml
+*.hprof
+.kotlin/
+
+# 本机调试产物：截图、测试服务器、抓下来的页面与样式
+.build/
+
+# 编译日志（b1.log ~ b37.log 这类）
+/*.log
+
+# 本地助手工作区（不对外）
+.workbuddy/

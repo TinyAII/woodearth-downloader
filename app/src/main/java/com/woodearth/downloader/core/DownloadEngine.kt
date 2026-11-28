@@ -1,0 +1,329 @@
+package com.woodearth.downloader.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLongArray
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * HTTP/HTTPS 分段下载引擎。
+ *
+ * 工作方式：
+ *  1. 探测（Range: bytes=0-0）拿总大小、是否支持分段、重定向后的最终地址与文件名；
+ *  2. 按 [connectionCount] 切分字节区间，每段一个协程，用 FileChannel 的**定位写**并发落盘
+ *     （write(buffer, position) 是 pread 语义，多线程同时写同一文件的不同区间是安全的）；
+ *  3. 每段的进度存在 AtomicLongArray，界面读快照；断点续传时从 start+downloaded 续；
+ *  4. 不支持 Range 的服务器退化成单线程。
+ */
+class DownloadEngine(
+    private val saveDir: File,
+    /** 可变：用户改设置后，下一个任务立刻按新参数跑（已在跑的任务不受影响）。 */
+    var config: EngineConfig = EngineConfig(),
+    /** 全局限速器：所有任务、所有连接共享同一个额度。 */
+    private val limiter: RateLimiter = RateLimiter(),
+) {
+    companion object {
+        private const val BUFFER = 64 * 1024
+        /** UI 节流：每读完 64KB 就回调一次太密，合并到 ~7 帧/秒。 */
+        private const val UI_THROTTLE_MS = 150L
+        private const val MAX_RETRY = 3
+        private const val CONNECT_TIMEOUT = 20_000
+        private const val READ_TIMEOUT = 30_000
+    }
+
+    /** 探测，失败抛 IOException。[headers] 会带上 Cookie / Referer 这些站点登录态。 */
+    suspend fun probe(url: String, headers: Map<String, String> = emptyMap()): ProbeResult = withContext(Dispatchers.IO) {
+        // 先 HEAD：拿 Content-Length 与 Accept-Ranges，不传正文
+        var length = -1L
+        var rangeOk = false
+        var finalUrl = url
+        var name: String? = null
+
+        try {
+            val conn = open(url, headers)
+            conn.requestMethod = "HEAD"
+            conn.connect()
+            finalUrl = conn.url.toString()
+            length = conn.contentLengthLong
+            rangeOk = conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true
+            name = fileNameFrom(conn.url.toString(), conn.getHeaderField("Content-Disposition"))
+            conn.disconnect()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // HEAD 不通不要紧，下面的 Range 实测会兜底
+        }
+
+        // HEAD 拿不到长度，或不确定支持分段时，用 1 字节 Range 实测
+        if (length <= 0 || !rangeOk) {
+            val conn = open(url, headers)
+            conn.setRequestProperty("Range", "bytes=0-0")
+            conn.connect()
+            val code = conn.responseCode
+            val contentRange = conn.getHeaderField("Content-Range")
+            if (code == HttpURLConnection.HTTP_PARTIAL && contentRange != null) {
+                rangeOk = true
+                val total = contentRange.substringAfterLast('/', "").trim().toLongOrNull()
+                if (total != null && total > 0) length = total
+            } else if (length <= 0) {
+                length = conn.contentLengthLong
+            }
+            if (name.isNullOrEmpty()) {
+                fileNameFrom(conn.url.toString(), conn.getHeaderField("Content-Disposition"))
+                    ?.let { name = it }
+            }
+            finalUrl = conn.url.toString()
+            // 拿完头立刻断开，不要读正文（不支持 Range 的服务器会传整个文件）
+            conn.disconnect()
+        }
+
+        if (length <= 0) throw IOException("无法确定文件大小，可能是不支持直接下载的页面")
+
+        ProbeResult(
+            url = finalUrl,
+            fileName = name?.takeIf { it.isNotBlank() } ?: "download-${System.currentTimeMillis()}",
+            totalBytes = length,
+            supportsRange = rangeOk,
+        )
+    }
+
+    /** 按探测结果切分任务。 */
+    fun plan(probe: ProbeResult, headers: Map<String, String> = emptyMap()): DownloadTask {
+        val segments = buildSegments(probe.totalBytes, probe.supportsRange)
+        return DownloadTask(
+            id = "t${System.currentTimeMillis()}",
+            url = probe.url,
+            fileName = uniqueName(sanitize(probe.fileName)),
+            totalBytes = probe.totalBytes,
+            status = TaskStatus.Queued,
+            segments = segments,
+            supportsRange = probe.supportsRange,
+            createdAt = System.currentTimeMillis(),
+            requestHeaders = headers,
+        )
+    }
+
+    /** 同名文件已存在就加序号：否则两个任务会往同一个文件里写，互相破坏。 */
+    private fun uniqueName(base: String): String {
+        if (!File(saveDir, base).exists()) return base
+        val dot = base.lastIndexOf('.')
+        val stem = if (dot > 0) base.substring(0, dot) else base
+        val ext = if (dot > 0) base.substring(dot) else ""
+        var i = 1
+        while (File(saveDir, "$stem ($i)$ext").exists()) {
+            i++
+        }
+        return "$stem ($i)$ext"
+    }
+
+    private fun buildSegments(total: Long, rangeOk: Boolean): List<Segment> {
+        if (!rangeOk || total <= config.minSegmentBytes) {
+            return listOf(Segment(0, 0L, total - 1))
+        }
+        val wanted = config.segments.coerceAtLeast(1)
+        // 段数不能多于「总大小 / 最小段」：否则每段太小，握手成本盖过并行收益
+        val maxBySize = (total / config.minSegmentBytes).toInt().coerceAtLeast(1)
+        val count = minOf(wanted, maxBySize)
+        val chunk = total / count
+        return (0 until count).map { i ->
+            val start = i * chunk
+            val end = if (i == count - 1) total - 1 else (start + chunk - 1)
+            Segment(index = i, start = start, end = end)
+        }
+    }
+
+    /**
+     * 执行下载。返回最终快照；过程中每个缓冲区都回调一次 [onUpdate]。
+     * [cancel] 置 true 时尽快停下，已下载的部分保留，供续传。
+     */
+    suspend fun run(
+        initial: DownloadTask,
+        cancel: AtomicBoolean,
+        onUpdate: (DownloadTask) -> Unit,
+    ): DownloadTask = withContext(Dispatchers.IO) {
+        val target = File(saveDir, initial.fileName)
+        target.parentFile?.mkdirs()
+
+        val progress = AtomicLongArray(initial.segments.size).apply {
+            initial.segments.forEach { set(it.index, it.downloaded) }
+        }
+        val current = AtomicReference(initial.copy(status = TaskStatus.Running))
+
+        var lastPublishAt = 0L
+        fun publishNow() {
+            val base = current.get()
+            val snapshot = base.copy(
+                segments = base.segments.map { seg ->
+                    seg.copy(downloaded = progress.get(seg.index))
+                }
+            )
+            current.set(snapshot)
+            onUpdate(snapshot)
+        }
+        fun publish() {
+            val now = System.currentTimeMillis()
+            if (now - lastPublishAt < UI_THROTTLE_MS) return
+            lastPublishAt = now
+            publishNow()
+        }
+
+        FileChannel.open(
+            target.toPath(),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+        ).use { channel ->
+            // 不做预分配：FileChannel 的定位写会自动扩展文件。
+            // 也绝不能用 truncate——续传时磁盘上已有上次下载的数据，
+            // 清掉会让「元数据记着 49%」和「文件其实是空的」对不上，续完就是一个坏文件。
+
+            publish()
+            // 分片排成队列，连接数就是并发槽位：槽满即排队，一块下完立刻接下一块。
+            // 这样 segments 和 connections 才是两个独立的量——不是"段数=连接数"。
+            val gate = Semaphore(config.connections.coerceAtLeast(1))
+            val result = coroutineScope {
+                initial.segments
+                    .filterNot { it.done }
+                    .map { seg ->
+                        async {
+                            gate.withPermit {
+                                runCatching {
+                                    fetchSegment(initial, seg, channel, progress, cancel, ::publish)
+                                }
+                            }
+                        }
+                    }
+                    .awaitAll()
+            }
+
+            val failure = result.firstOrNull { it.isFailure }?.exceptionOrNull()
+            val cancelled = cancel.get()
+
+            val finished = current.get().copy(
+                segments = initial.segments.map { seg ->
+                    seg.copy(downloaded = progress.get(seg.index))
+                }
+            )
+
+            when {
+                failure != null -> finished.copy(status = TaskStatus.Failed, error = failure.message ?: "下载失败")
+                cancelled -> finished.copy(status = TaskStatus.Paused)
+                finished.segments.all { it.done } -> finished.copy(status = TaskStatus.Done)
+                else -> finished.copy(status = TaskStatus.Paused)
+            }.also {
+                current.set(it)
+                onUpdate(it)
+            }
+        }
+    }
+
+    private suspend fun fetchSegment(
+        task: DownloadTask,
+        seg: Segment,
+        channel: FileChannel,
+        progress: AtomicLongArray,
+        cancel: AtomicBoolean,
+        publish: () -> Unit,
+    ) {
+        var offset = seg.offset
+        var attempt = 0
+
+        while (offset <= seg.end) {
+            if (cancel.get()) return
+            try {
+                val conn = open(task.url, task.requestHeaders)
+                conn.setRequestProperty("Range", "bytes=$offset-${seg.end}")
+                conn.connectTimeout = CONNECT_TIMEOUT
+                conn.readTimeout = READ_TIMEOUT
+                conn.connect()
+
+                val code = conn.responseCode
+                val ok = code == HttpURLConnection.HTTP_PARTIAL ||
+                    (code == HttpURLConnection.HTTP_OK && seg.start == 0L && offset == 0L)
+                if (!ok) throw IOException("分段请求被拒: HTTP $code")
+
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(BUFFER)
+                    while (offset <= seg.end) {
+                        if (cancel.get()) return
+                        if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
+                        val max = minOf(BUFFER.toLong(), seg.end - offset + 1).toInt()
+                        val n = input.read(buf, 0, max)
+                        if (n < 0) break
+                        // 先取带宽令牌再落盘：先写后限的话，突发已经发出去了
+                        limiter.acquire(n)
+                        channel.write(ByteBuffer.wrap(buf, 0, n), offset)
+                        offset += n
+                        progress.set(seg.index, offset - seg.start)
+                        publish()
+                    }
+                }
+                conn.disconnect()
+                if (offset > seg.end) return
+                // 读完了还没到区间末尾：服务器提前断流，重试
+                throw IOException("连接提前结束")
+            } catch (e: Exception) {
+                attempt++
+                if (cancel.get()) return
+                if (attempt >= MAX_RETRY) throw e
+                delay(1000L * attempt)
+            }
+        }
+    }
+
+    private fun open(url: String, headers: Map<String, String> = emptyMap()): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("User-Agent", USER_AGENT)
+        conn.setRequestProperty("Accept", "*/*")
+        // 不让服务端压透明压缩：分段下载必须拿到原始字节
+        conn.setRequestProperty("Accept-Encoding", "identity")
+        headers.forEach { (k, v) ->
+            // Accept-Encoding 不能被外部覆盖，否则字节数和 Range 全乱
+            if (!k.equals("Accept-Encoding", ignoreCase = true)) {
+                conn.setRequestProperty(k, v)
+            }
+        }
+        return conn
+    }
+
+    private fun fileNameFrom(url: String, disposition: String?): String? {
+        disposition?.let { d ->
+            // filename*=UTF-8''xxx 优先，其次 filename="xxx"
+            val star = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(d)
+            if (star != null) {
+                return runCatching {
+                    java.net.URLDecoder.decode(star.groupValues[1], "UTF-8")
+                }.getOrNull()
+            }
+            val plain = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(d)
+            if (plain != null) return plain.groupValues[1]
+        }
+        val path = runCatching { URL(url).path }.getOrNull().orEmpty()
+        val last = path.substringAfterLast('/', "")
+        return last.takeIf { it.isNotBlank() && it.contains('.') }
+    }
+
+    private fun sanitize(name: String): String {
+        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), "_").trim()
+        return cleaned.ifEmpty { "download-${System.currentTimeMillis()}" }.take(180)
+    }
+
+    private val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+}
