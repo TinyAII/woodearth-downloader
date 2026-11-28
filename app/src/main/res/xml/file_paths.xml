@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!--
+        只把 filesDir/update/ 这一个小目录暴露给系统安装器。
+        授权是逐次 grantUriPermission 的，不会因为这里写了路径就变成公开目录。
+    -->
+    <files-path
+        name="update"
+        path="update/" />
+</paths>

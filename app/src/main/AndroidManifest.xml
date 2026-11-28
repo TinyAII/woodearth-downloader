@@ -32,6 +32,20 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+            更新包存在应用私有目录里，安装器是别的进程，必须借 FileProvider 给一个临时可读的 content:// 地址。
+            直接传 file:// 在 targetSdk 24 以后会被 FileUriExposedException 打死。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>
