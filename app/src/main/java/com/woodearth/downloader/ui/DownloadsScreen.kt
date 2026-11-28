@@ -1,6 +1,13 @@
 package com.woodearth.downloader.ui
 
+import android.os.StatFs
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,78 +21,85 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.woodearth.downloader.LaunchIntake
 import com.woodearth.downloader.core.DownloadTask
-import com.woodearth.downloader.core.Downloads
 import com.woodearth.downloader.core.TaskManager
 import com.woodearth.downloader.core.TaskStatus
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import kotlinx.coroutines.delay
+
+/** 行分隔线。比 DividerColor 深一档——那个颜色压在 #F4F5F7 上几乎看不见。 */
+private val RowDivider = Color(0xFFE1E5EC)
+
+/** 列表筛选。四档互不重叠，加起来正好等于「全部」。 */
+private enum class Filter(val label: String) {
+    All("全部"),
+    Active("下载中"),
+    Done("已完成"),
+    Failed("失败"),
+}
 
 @Composable
 fun DownloadsScreen() {
     val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
     val speeds by TaskManager.speeds.collectAsStateWithLifecycle()
 
-    var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    var filter by remember { mutableStateOf(Filter.All) }
+    var showNew by remember { mutableStateOf(false) }
+    // 剩余空间随下载推进一直在变，隔几秒重算一次就够
+    var freeBytes by remember { mutableStateOf(0L) }
 
-    // 外部推来的地址：直接建任务，省掉手输。
-    // 用 collect 而不是把地址当 key——清空地址会改变 key，反过来取消正在执行的 add。
+    LaunchedEffect(Unit) {
+        while (true) {
+            val path = TaskManager.downloadDir.path
+            freeBytes = if (path.isBlank()) {
+                0L
+            } else {
+                runCatching { StatFs(path).availableBytes }.getOrDefault(0L)
+            }
+            delay(4000)
+        }
+    }
+
+    // 外部推来的地址（深链 / 通知栏「继续」）：不走新建面板，直接入队
     LaunchedEffect(Unit) {
         LaunchIntake.url.collect { url ->
             if (url.isNullOrBlank()) return@collect
             LaunchIntake.url.value = null
-            busy = true
-            error = null
             try {
                 TaskManager.add(url)
-                input = ""
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 error = e.message ?: "创建任务失败"
-            } finally {
-                busy = false
             }
         }
     }
@@ -94,348 +108,486 @@ fun DownloadsScreen() {
         LaunchIntake.resumeAll.collect { want ->
             if (!want) return@collect
             LaunchIntake.resumeAll.value = false
-            TaskManager.tasks.value
-                .filter { it.status == TaskStatus.Paused }
-                .forEach { TaskManager.resume(it.id) }
+            TaskManager.resumeAll()
         }
     }
 
-    fun submit() {
-        val url = input.trim()
-        if (url.isEmpty() || busy) return
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                TaskManager.add(url)
-                input = ""
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.message ?: "创建任务失败"
-            } finally {
-                busy = false
-            }
-        }
-    }
-
-    val active = tasks.filter { it.status != TaskStatus.Done }
-    val done = tasks.filter { it.status == TaskStatus.Done }
     val totalSpeed = speeds.values.sum()
-    val running = tasks.count { it.status == TaskStatus.Running }
+    val runningCount = tasks.count { it.status == TaskStatus.Running }
+    val pausedOrFailed = tasks.count {
+        it.status == TaskStatus.Paused || it.status == TaskStatus.Failed
+    }
 
-    Column(Modifier.fillMaxSize()) {
-        PageHeader(
-            title = "下载",
-            subtitle = when {
-                running > 0 -> "${formatSpeed(totalSpeed)} · $running 个任务进行中"
-                tasks.isNotEmpty() -> "${tasks.size} 个任务 · 暂无进行中"
-                else -> "还没有任务"
-            },
-            statusDot = when {
-                running > 0 -> Done
-                tasks.isNotEmpty() -> TextSub.copy(alpha = 0.5f)
-                else -> TextSub.copy(alpha = 0.35f)
+    val counts = mapOf(
+        Filter.All to tasks.size,
+        Filter.Active to tasks.count {
+            it.status == TaskStatus.Running ||
+                it.status == TaskStatus.Queued ||
+                it.status == TaskStatus.Paused
+        },
+        Filter.Done to tasks.count { it.status == TaskStatus.Done },
+        Filter.Failed to tasks.count { it.status == TaskStatus.Failed },
+    )
+
+    val shown = remember(tasks, filter) {
+        tasks.filter {
+            when (filter) {
+                Filter.All -> true
+                Filter.Active -> it.status == TaskStatus.Running ||
+                    it.status == TaskStatus.Queued ||
+                    it.status == TaskStatus.Paused
+                Filter.Done -> it.status == TaskStatus.Done
+                Filter.Failed -> it.status == TaskStatus.Failed
             }
+        }.sortedWith(
+            compareBy<DownloadTask> {
+                when (it.status) {
+                    TaskStatus.Running -> 0
+                    TaskStatus.Queued -> 1
+                    TaskStatus.Paused -> 2
+                    TaskStatus.Failed -> 3
+                    TaskStatus.Done -> 4
+                }
+            }.thenByDescending { it.createdAt }
         )
+    }
 
-        AddBar(
-            value = input,
-            busy = busy,
-            onValueChange = {
-                input = it
-                error = null
-            },
-            onSubmit = { submit() }
-        )
-
-        if (error != null) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // 页面标题：和参考一样用大号字压住左上角
             Text(
-                text = error.orEmpty(),
-                color = Danger,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                text = "下载",
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextMain,
+                letterSpacing = (-1).sp,
+                modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 14.dp)
             )
-        }
 
-        Spacer(Modifier.height(4.dp))
+            StatusPanel(
+                speed = totalSpeed,
+                active = runningCount,
+                free = freeBytes,
+                canPause = runningCount > 0,
+                canResume = pausedOrFailed > 0,
+                onPauseAll = { TaskManager.pauseAll() },
+                onResumeAll = { TaskManager.resumeAll() }
+            )
 
-        if (tasks.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyHint(
-                    glyph = "↓",
-                    title = "还没有下载任务",
-                    desc = "粘贴一个链接，开始第一次下载"
+            if (error != null) {
+                Text(
+                    text = error.orEmpty(),
+                    color = Danger,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+
+            Spacer(Modifier.height(16.dp))
+
+            FilterTabs(selected = filter, counts = counts, onSelect = { filter = it })
+
+            Spacer(Modifier.height(14.dp))
+
+            // 「历史」+ 数量
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (active.isNotEmpty()) {
-                    item(key = "h-active") { SectionTitle("进行中 · ${active.size}") }
-                    items(active, key = { it.id }) { task ->
-                        TaskCard(
+                Text(
+                    text = "历史",
+                    fontSize = 13.sp,
+                    color = TextMain,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${tasks.size} 个任务",
+                    fontSize = 11.sp,
+                    color = TextSub
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (shown.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val (title, desc) = when (filter) {
+                        Filter.All -> "还没有下载任务" to "点右下角的 + 添加第一个下载"
+                        Filter.Active -> "没有正在下载的任务" to "添加链接后，进行中的任务会出现在这里"
+                        Filter.Done -> "还没有完成的任务" to "下载完成后会自动归到这一栏"
+                        Filter.Failed -> "没有失败的任务" to "一切正常"
+                    }
+                    EmptyHint(icon = Icons.Rounded.FileDownload, title = title, desc = desc)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    // 底部留出 FAB 的位置，否则最后一行会被盖住
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp)
+                ) {
+                    itemsIndexed(shown, key = { _, t -> t.id }) { index, task ->
+                        TaskRow(
                             task = task,
-                            speed = speeds[task.id] ?: 0L,
+                            isLast = index == shown.lastIndex,
+                            onClick = { TaskDetailState.openId = task.id },
                             onToggle = {
                                 if (task.status == TaskStatus.Running) {
                                     TaskManager.pause(task.id)
                                 } else {
                                     TaskManager.resume(task.id)
                                 }
-                            },
-                            onRemove = { pendingDelete = task },
-                            onOpen = {
-                                val uri = task.publicUri
-                                if (task.status == TaskStatus.Done && uri != null) {
-                                    Downloads.open(context, uri, task.fileName)
-                                }
-                            }
-                        )
-                    }
-                }
-                if (done.isNotEmpty()) {
-                    item(key = "h-done") { SectionTitle("已完成 · ${done.size}") }
-                    items(done, key = { it.id }) { task ->
-                        TaskCard(
-                            task = task,
-                            speed = 0L,
-                            onToggle = {},
-                            onRemove = { pendingDelete = task },
-                            onOpen = {
-                                val uri = task.publicUri
-                                if (uri != null) Downloads.open(context, uri, task.fileName)
                             }
                         )
                     }
                 }
             }
         }
+
+        FloatingActionButton(
+            onClick = { showNew = true },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 20.dp),
+            shape = RoundedCornerShape(18.dp),
+            containerColor = Accent,
+            contentColor = Color.White,
+            elevation = FloatingActionButtonDefaults.elevation(
+                defaultElevation = 6.dp,
+                pressedElevation = 2.dp
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "新建下载",
+                modifier = Modifier.size(26.dp)
+            )
+        }
     }
 
-    val toDelete = pendingDelete
-    if (toDelete != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            containerColor = CardBg,
-            title = { Text("删除任务", fontSize = 17.sp, color = TextMain) },
-            text = {
-                Text(
-                    text = "从列表移除「${toDelete.fileName}」。已下载的文件不会被删除。",
-                    fontSize = 13.sp,
-                    color = TextSub
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    TaskManager.remove(toDelete.id)
-                    pendingDelete = null
-                }) { Text("删除", fontSize = 13.sp, color = Danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text("取消", fontSize = 13.sp, color = TextSub)
-                }
-            }
+    if (showNew) {
+        NewTaskSheet(
+            onDismiss = { showNew = false },
+            onSubmit = { url, options -> TaskManager.add(url, options = options) }
         )
     }
 }
 
-/** 输入区：输入框和按钮装进同一个容器，视觉上是一件东西，而不是两个控件拼起来。 */
+/**
+ * 顶部状态面板：白卡 + 超大速度数字。
+ * 和任务卡是同一底色，靠字号和留白拉开层次，不再用深色块。
+ */
 @Composable
-private fun AddBar(
-    value: String,
-    busy: Boolean,
-    onValueChange: (String) -> Unit,
-    onSubmit: () -> Unit,
+private fun StatusPanel(
+    speed: Long,
+    active: Int,
+    free: Long,
+    canPause: Boolean,
+    canResume: Boolean,
+    onPauseAll: () -> Unit,
+    onResumeAll: () -> Unit,
 ) {
-    Row(
+    val actionable = canPause || canResume
+    val (value, unit) = speedParts(speed)
+
+    Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(CardBg)
-            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 16.dp)
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            textStyle = TextStyle(fontSize = 14.sp, color = TextMain),
-            cursorBrush = SolidColor(Accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-            decorationBox = { inner ->
-                Box {
-                    if (value.isEmpty()) {
-                        Text("粘贴下载链接", fontSize = 14.sp, color = TextSub.copy(alpha = 0.8f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (active > 0) Done else TextSub.copy(alpha = 0.35f))
+            )
+            Spacer(Modifier.width(7.dp))
+            Text("实时吞吐", fontSize = 12.sp, color = TextSub)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(CardBg)
+                    .border(1.5.dp, Color(0xFFDDE2EA), CircleShape)
+                    .clickable(enabled = actionable) {
+                        if (canPause) onPauseAll() else onResumeAll()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (canPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (canPause) "全部暂停" else "全部开始",
+                    tint = if (actionable) TextMain else TextSub.copy(alpha = 0.5f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(2.dp))
+
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                text = value,
+                fontSize = 40.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextMain,
+                letterSpacing = (-1.6).sp
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = unit,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = TextSub,
+                modifier = Modifier.padding(bottom = 7.dp)
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("活跃 $active", fontSize = 11.sp, color = TextSub)
+            Text("  ·  ", fontSize = 11.sp, color = TextSub.copy(alpha = 0.6f))
+            Text(
+                text = "剩余空间 ${if (free > 0) formatSize(free) else "--"}",
+                fontSize = 11.sp,
+                color = TextSub
+            )
+        }
+    }
+}
+
+/** 筛选条：下划线式，数字做上标跟在标签后。 */
+@Composable
+private fun FilterTabs(
+    selected: Filter,
+    counts: Map<Filter, Int>,
+    onSelect: (Filter) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
+            Filter.entries.forEach { f ->
+                val on = f == selected
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clickable { onSelect(f) }
+                        .padding(top = 6.dp, bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Text(
+                            text = f.label,
+                            fontSize = 13.sp,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (on) TextMain else TextSub
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = (counts[f] ?: 0).toString(),
+                            fontSize = 9.sp,
+                            color = if (on) TextSub else TextSub.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(top = 1.dp)
+                        )
                     }
-                    inner()
+                    Spacer(Modifier.height(7.dp))
+                    Box(
+                        Modifier
+                            .width(22.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (on) Accent else Color.Transparent)
+                    )
                 }
             }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(DividerColor)
         )
-        Spacer(Modifier.width(8.dp))
-        Button(
-            onClick = onSubmit,
-            enabled = value.isNotBlank() && !busy,
-            shape = RoundedCornerShape(13.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Accent,
-                contentColor = Color.White,
-                disabledContainerColor = Color(0xFFE6E9EF),
-                disabledContentColor = Color(0xFFA4ABB8)
-            ),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-            modifier = Modifier.height(40.dp)
+    }
+}
+
+/**
+ * 一行任务。和参考一样不用卡片边框：图标 + 名称/元信息 + 圆形操作按钮，
+ * 底下一根细分段条，靠间距分组。
+ */
+@Composable
+private fun TaskRow(
+    task: DownloadTask,
+    isLast: Boolean,
+    onClick: () -> Unit,
+    onToggle: () -> Unit,
+) {
+    val running = task.status == TaskStatus.Running
+    // 不套卡片：任务行直接落在页面底色上，靠上下两条细线隔开
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        // 每行顶部都画一条，行与行之间就自然有了分隔；最后一行再补一条底边
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(RowDivider)
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 13.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 2.dp,
-                    color = Color.White
+            FileTile(task.fileName)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = task.fileName,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-            } else {
-                Text("下载", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = rowMeta(task),
+                    fontSize = 10.5.sp,
+                    color = TextSub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+            Spacer(Modifier.width(10.dp))
+            RowActionButton(task = task, onToggle = onToggle)
+        }
+
+        SegmentBar(
+            task = task,
+            height = 4.dp,
+            modifier = Modifier.padding(bottom = 13.dp)
+        )
+
+        if (isLast) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(RowDivider)
+            )
         }
     }
 }
 
 /**
- * 任务卡。信息分三层：谁（图标 + 文件名）、到哪了（进度 + 速度）、能干什么（操作）。
- * 不画阴影、不做动画——层次靠间距和字重撑起来。
+ * 行尾操作按钮：外面一圈是下载进度，转满一整圈就是「下完了」。
+ * 圆形描边比一块浅灰底的圆更容易看清边界，也让进度有了去处。
  */
 @Composable
-private fun TaskCard(
-    task: DownloadTask,
-    speed: Long,
-    onToggle: () -> Unit,
-    onRemove: () -> Unit,
-    onOpen: () -> Unit,
-) {
-    Card(
-        onClick = onOpen,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBg),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+private fun RowActionButton(task: DownloadTask, onToggle: () -> Unit) {
+    val running = task.status == TaskStatus.Running
+    val ring = when (task.status) {
+        TaskStatus.Done -> Done
+        TaskStatus.Failed -> Danger
+        TaskStatus.Paused -> Warn
+        else -> Accent
+    }
+
+    Box(
+        Modifier
+            .size(40.dp)
+            .clickable(enabled = task.status != TaskStatus.Done, onClick = onToggle),
+        contentAlignment = Alignment.Center
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                FileTile(task.fileName)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = task.fileName,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextMain,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = metaText(task, speed),
-                        fontSize = 11.sp,
-                        color = TextSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                StatusChip(task.status)
-            }
-
-            if (task.status != TaskStatus.Done) {
-                Spacer(Modifier.height(12.dp))
-                LinearProgressIndicator(
-                    progress = { task.progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = when (task.status) {
-                        TaskStatus.Running -> Accent
-                        TaskStatus.Failed -> Danger
-                        TaskStatus.Paused -> Warn
-                        else -> TextSub
-                    },
-                    trackColor = TrackColor,
-                    drawStopIndicator = {}
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 2.5.dp.toPx()
+            val inset = stroke / 2f + 1.5.dp.toPx()
+            val arcSize = androidx.compose.ui.geometry.Size(
+                size.width - inset * 2,
+                size.height - inset * 2
+            )
+            // 轨道
+            drawArc(
+                color = Color(0xFFE6E9EF),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke)
+            )
+            val sweep = 360f * task.progress.coerceIn(0f, 1f)
+            if (sweep > 0.5f) {
+                drawArc(
+                    color = ring,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
                 )
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (task.status == TaskStatus.Done) {
-                        formatSize(task.totalBytes)
-                    } else {
-                        "${formatSize(task.downloaded)} / ${formatSize(task.totalBytes)}"
-                    },
-                    fontSize = 11.sp,
-                    color = TextSub
-                )
-                Spacer(Modifier.weight(1f))
-                if (task.status != TaskStatus.Done) {
-                    TextButton(
-                        onClick = onToggle,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Text(
-                            text = if (task.status == TaskStatus.Running) "暂停" else "继续",
-                            fontSize = 12.sp,
-                            color = Accent
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onRemove,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp)
-                ) {
-                    Text("删除", fontSize = 12.sp, color = TextSub)
-                }
             }
         }
+        Icon(
+            imageVector = when {
+                task.status == TaskStatus.Done -> Icons.Rounded.Check
+                running -> Icons.Rounded.Pause
+                else -> Icons.Rounded.PlayArrow
+            },
+            contentDescription = when {
+                task.status == TaskStatus.Done -> "已完成"
+                running -> "暂停"
+                else -> "继续"
+            },
+            tint = if (task.status == TaskStatus.Done) Done else TextMain,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 
-private fun metaText(task: DownloadTask, speed: Long): String = buildString {
-    when (task.status) {
-        TaskStatus.Done -> {
-            append("已完成")
-            append(" · ")
-            append(formatProgress(task.progress))
-        }
-        TaskStatus.Failed -> {
-            append("失败")
-            if (!task.error.isNullOrBlank()) {
-                append(" · ")
-                append(task.error)
-            }
-        }
-        TaskStatus.Paused -> {
-            append("已暂停 · ")
-            append(formatProgress(task.progress))
-        }
-        else -> {
-            append(formatProgress(task.progress))
-            if (speed > 0) {
-                append(" · ")
-                append(formatSpeed(speed))
-            }
-        }
-    }
-    if (task.segments.size > 1 && task.status != TaskStatus.Done) {
-        append(" · ")
-        append("${task.doneSegments}/${task.segments.size} 段")
-    }
+/** 速度拆成「数值 + 单位」，这样数字才能单独放大。 */
+private fun speedParts(bps: Long): Pair<String, String> {
+    if (bps <= 0L) return "0" to "B/s"
+    val text = formatSpeed(bps)
+    val cut = text.lastIndexOf(' ')
+    return if (cut > 0) text.substring(0, cut) to text.substring(cut + 1) else text to ""
+}
+
+private fun rowMeta(task: DownloadTask): String = buildString {
+    append(taskStatusLabel(task.status))
+    append(" · ")
+    append(formatProgress(task.progress))
+    append(" · ")
+    // 列表行空间有限：「100.0 MB」这种小数点在这里没意义，去掉省三个字符
+    append(compactSize(task.downloaded))
+    append("/")
+    append(compactSize(task.totalBytes))
+    append(" · ")
+    append(if (task.url.startsWith("https", true)) "HTTPS" else "HTTP")
+}
+
+/** 「100.0 MB」→「100 MB」，整数不带小数点，行里才不会挤出省略号。 */
+private fun compactSize(bytes: Long): String = formatSize(bytes).replace(".0 ", " ")
+
+private fun taskStatusLabel(status: TaskStatus): String = when (status) {
+    TaskStatus.Running -> "下载中"
+    TaskStatus.Queued -> "排队中"
+    TaskStatus.Paused -> "已暂停"
+    TaskStatus.Done -> "已完成"
+    TaskStatus.Failed -> "失败"
 }

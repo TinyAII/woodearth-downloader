@@ -17,6 +17,38 @@ data class Segment(
 
 enum class TaskStatus { Queued, Running, Paused, Done, Failed }
 
+/** 代理策略。[GLOBAL] 表示跟随设置里的全局代理，创建任务时会被解析成下面三种之一。 */
+enum class ProxyMode { GLOBAL, DIRECT, SYSTEM, CUSTOM }
+
+/**
+ * 单个任务的定制参数。全部可选——留空就用全局设置，
+ * 这样「新建下载」不开高级选项时行为和以前完全一致。
+ */
+data class TaskOptions(
+    /** 重命名。空 = 用服务端给的文件名。 */
+    val fileName: String = "",
+    /** null = 跟随全局设置。 */
+    val segments: Int? = null,
+    val connections: Int? = null,
+    val proxyMode: ProxyMode = ProxyMode.GLOBAL,
+    /** `host:port` 或 `socks5://host:port`，仅 [ProxyMode.CUSTOM] 时有意义。 */
+    val proxySpec: String = "",
+    val cookie: String = "",
+    val referer: String = "",
+    val extraHeaders: Map<String, String> = emptyMap(),
+    /** SAF 目录树；null = 公共 Download（MediaStore）。 */
+    val saveTreeUri: String? = null,
+) {
+    /** 合成这批配置对应的请求头。外部的动态头（网页里的 Cookie）会在此基础上覆盖。 */
+    fun headers(): Map<String, String> = buildMap {
+        if (cookie.isNotBlank()) put("Cookie", cookie.trim())
+        if (referer.isNotBlank()) put("Referer", referer.trim())
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) put(k.trim(), v.trim())
+        }
+    }
+}
+
 /**
  * 一次下载任务。不可变快照——引擎每推进一步就生成新实例，界面拿到新对象直接渲染。
  */
@@ -37,6 +69,13 @@ data class DownloadTask(
      * 内嵌网页里点出来的下载链接通常依赖站点登录态，不带这些会 403。
      */
     val requestHeaders: Map<String, String> = emptyMap(),
+    /** 建任务时用户指定的那些参数，续传/重试要照用，所以跟着任务走。 */
+    val options: TaskOptions = TaskOptions(),
+    /**
+     * 真正在传输的累计毫秒数。暂停、等待、App 被杀掉的时间都不算——
+     * 用 (now - createdAt) 当用时会把「暂停了 20 分钟」也算进去，平均速度会低得离谱。
+     */
+    val activeMillis: Long = 0L,
 ) {
     val downloaded: Long get() = segments.sumOf { it.downloaded }
 
@@ -48,8 +87,10 @@ data class DownloadTask(
     val doneSegments: Int get() = segments.count { it.done }
 }
 
-/** 探测结果：下载前的握手信息。 */
-data class ProbeResult(
+/** 速度曲线上的一个采样点。 */
+data class SpeedSample(val at: Long, val bytesPerSec: Long)
+
+/** 探测结果：下载前的握手信息。 */data class ProbeResult(
     val url: String,
     val fileName: String,
     val totalBytes: Long,

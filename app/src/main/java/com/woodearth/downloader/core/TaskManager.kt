@@ -21,6 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 object TaskManager {
     /** 速度采样窗口：小于这个间隔的两次回调不重算，避免数字跳。 */
     private const val SPEED_WINDOW_MS = 500L
+    /** 曲线采样间隔与保留时长：3 分钟足够看出「卡了一下」还是「一直慢」。 */
+    private const val HISTORY_STEP_MS = 1000L
+    private const val HISTORY_MAX = 180
 
     private var engine: DownloadEngine? = null
     private var store: TaskStore? = null
@@ -37,6 +40,16 @@ object TaskManager {
 
     private val _speeds = MutableStateFlow<Map<String, Long>>(emptyMap())
     val speeds: StateFlow<Map<String, Long>> = _speeds
+
+    /** 速度曲线用的采样点。每个任务一条，约每秒一个，最多保留 3 分钟。 */
+    private val _speedHistory = MutableStateFlow<Map<String, List<SpeedSample>>>(emptyMap())
+    val speedHistory: StateFlow<Map<String, List<SpeedSample>>> = _speedHistory
+    private val histograms = ConcurrentHashMap<String, ArrayDeque<SpeedSample>>()
+    private val lastHistAt = ConcurrentHashMap<String, Long>()
+
+    /** 上一次跑之前累计的活跃时长，以及本次开始跑的时刻。 */
+    private val activeBase = ConcurrentHashMap<String, Long>()
+    private val activeSince = ConcurrentHashMap<String, Long>()
 
     var downloadDir: File = File("")
         private set
@@ -64,28 +77,48 @@ object TaskManager {
         limiter.reconfigure(config.speedLimit)
     }
 
-    /** 新建任务。探测失败会抛出，调用方接住显示错误。 */
-    suspend fun add(url: String, headers: Map<String, String> = emptyMap()) {
+    /**
+     * 新建任务。探测失败会抛出，调用方接住显示错误。
+     *
+     * [headers] 是调用方手上现成的动态请求头（内嵌网页里的 Cookie / Referer / UA），
+     * 优先级高于 [options] 里用户手填的那些。
+     */
+    suspend fun add(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        options: TaskOptions = TaskOptions(),
+    ) {
         val e = engine ?: error("未初始化")
         // 建任务前取一次最新设置：用户刚改完参数就能立刻生效
         appContext?.let { e.config = Settings.load(it) }
 
+        // 「跟随全局」在创建时解析成具体策略，任务从此自带代理配置——
+        // 之后改全局代理不会影响已经在排队的任务。
+        val opts = resolveGlobalProxy(options)
+        val merged = opts.headers() + headers
+
         // 先跑插件：命中就换成真实地址，没命中或解析失败都用原链接——
         // 插件是加速器，不能成为下载的前置条件。
+        // 只有「调用方自己带了动态头」时才跳过：那说明链接已经是登录态直链了。
         val target = if (headers.isEmpty()) {
             com.woodearth.downloader.core.plugin.PluginManager.resolve(url) ?: url
         } else {
-            // 带 Cookie 的链接来自内嵌网页，说明是登录态直链，不再走规则插件
             url
         }
 
-        val probe = e.probe(target, headers)
-        val task = e.plan(probe, headers)
+        val probe = e.probe(target, merged)
+        val task = e.plan(probe, merged, opts)
         _tasks.update { it + task }
         persist()
         // 先把前台服务拉起来，再开始传输：否则切后台后进程可能被直接回收
         appContext?.let { com.woodearth.downloader.DownloadService.start(it) }
         start(task)
+    }
+
+    private fun resolveGlobalProxy(options: TaskOptions): TaskOptions {
+        if (options.proxyMode != ProxyMode.GLOBAL) return options
+        val global = appContext?.let { Settings.loadProxy(it) } ?: GlobalProxy()
+        return options.copy(proxyMode = global.mode, proxySpec = global.spec)
     }
 
     /**
@@ -95,12 +128,13 @@ object TaskManager {
     fun submit(
         url: String,
         headers: Map<String, String> = emptyMap(),
+        options: TaskOptions = TaskOptions(),
         onDone: () -> Unit = {},
         onError: (Exception) -> Unit = {},
     ) {
         scope.launch {
             try {
-                add(url, headers)
+                add(url, headers, options)
                 withContext(Dispatchers.Main) { onDone() }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -112,6 +146,18 @@ object TaskManager {
 
     fun pause(id: String) {
         flags[id]?.set(true)
+    }
+
+    /** 全部暂停：只在跑的任务需要停，排队/暂停的本来就不占带宽。 */
+    fun pauseAll() {
+        _tasks.value.filter { it.status == TaskStatus.Running }.forEach { pause(it.id) }
+    }
+
+    /** 全部开始：把暂停的和失败的都拉起来。已完成的不动。 */
+    fun resumeAll() {
+        _tasks.value
+            .filter { it.status == TaskStatus.Paused || it.status == TaskStatus.Failed }
+            .forEach { resume(it.id) }
     }
 
     fun resume(id: String) {
@@ -129,6 +175,11 @@ object TaskManager {
         _tasks.update { list -> list.filterNot { it.id == id } }
         _speeds.update { it - id }
         lastSample.remove(id)
+        histograms.remove(id)
+        lastHistAt.remove(id)
+        activeBase.remove(id)
+        activeSince.remove(id)
+        _speedHistory.update { it - id }
         persist()
     }
 
@@ -136,24 +187,41 @@ object TaskManager {
         val e = engine ?: return
         val flag = AtomicBoolean(false)
         flags[task.id] = flag
+        // 计时从「真正开始跑」算，排队和暂停的时间不计入
+        activeBase.putIfAbsent(task.id, task.activeMillis)
+        activeSince[task.id] = System.currentTimeMillis()
         val job = scope.launch {
             val running = task.copy(status = TaskStatus.Running)
             _tasks.update { list -> list.map { if (it.id == running.id) running else it } }
 
             val final = e.run(running, flag) { snapshot ->
-                _tasks.update { list -> list.map { if (it.id == snapshot.id) snapshot else it } }
-                sampleSpeed(snapshot)
+                val snap = snapshot.copy(activeMillis = activeNow(task.id, snapshot.activeMillis))
+                _tasks.update { list -> list.map { if (it.id == snap.id) snap else it } }
+                sampleSpeed(snap)
                 persistThrottled()
             }
 
+            // 这一轮跑完了（成功 / 暂停 / 失败都算），把时长定死
+            val elapsed = activeNow(task.id, final.activeMillis)
+            activeBase[task.id] = elapsed
+            activeSince.remove(task.id)
+
             // 下载完成 → 发布到公共 Download 目录。
             // 复制放在 IO 线程，界面此时已显示"已完成"，只是点开还差一步。
-            var result = final
+            var result = final.copy(activeMillis = elapsed)
             val ctx = appContext
             if (final.status == TaskStatus.Done && ctx != null && final.publicUri == null) {
                 val file = File(downloadDir, final.fileName)
-                val uri = withContext(Dispatchers.IO) { Downloads.publish(ctx, file) }
-                if (uri != null) result = final.copy(publicUri = uri)
+                val uri = withContext(Dispatchers.IO) {
+                    val tree = final.options.saveTreeUri
+                    // 用户指定了目录就存到那里；失败退回公共 Download，别把文件弄丢
+                    if (!tree.isNullOrBlank()) {
+                        Downloads.publishToTree(ctx, file, tree) ?: Downloads.publish(ctx, file)
+                    } else {
+                        Downloads.publish(ctx, file)
+                    }
+                }
+                if (uri != null) result = result.copy(publicUri = uri)
             }
 
             _tasks.update { list -> list.map { if (it.id == result.id) result else it } }
@@ -163,6 +231,13 @@ object TaskManager {
             persist()
         }
         jobs[task.id] = job
+    }
+
+    /** 当前累计活跃时长：上次累计 + 本轮已经跑了多久。 */
+    private fun activeNow(id: String, fallback: Long): Long {
+        val base = activeBase[id] ?: 0L
+        val since = activeSince[id] ?: return maxOf(base, fallback)
+        return base + (System.currentTimeMillis() - since)
     }
 
     private fun sampleSpeed(task: DownloadTask) {
@@ -183,6 +258,21 @@ object TaskManager {
         val speed = if (dt > 0) delta * 1000 / dt else 0L
         lastSample[task.id] = task.downloaded to now
         _speeds.update { it + (task.id to speed) }
+        recordHistory(task.id, speed, now)
+    }
+
+    /**
+     * 速度曲线采样。界面上看的是「每秒一个点」，而 [sampleSpeed] 每 500ms 就会来一次，
+     * 所以这里再节流一道：同一秒内只记第一个点，避免曲线抖动成毛刺。
+     */
+    private fun recordHistory(id: String, speed: Long, now: Long) {
+        val lastAt = lastHistAt[id] ?: 0L
+        if (now - lastAt < HISTORY_STEP_MS) return
+        lastHistAt[id] = now
+        val deque = histograms.getOrPut(id) { ArrayDeque() }
+        deque.addLast(SpeedSample(now, speed))
+        while (deque.size > HISTORY_MAX) deque.removeFirst()
+        _speedHistory.update { it + (id to deque.toList()) }
     }
 
     private var lastPersistAt = 0L

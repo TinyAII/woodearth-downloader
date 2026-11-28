@@ -20,10 +20,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,16 +43,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginManager
 
+/** 行分隔线。全站同一个色值。 */
+private val DetailLine = Color(0xFFE1E5EC)
+
 /**
- * 插件详情：把规则摊开给用户看。
+ * 插件详情。
  *
  * 插件是纯数据，所以这里不做「编辑器」——想看明白就去读规则，
  * 想改就导出、改完重新导入。少一个编辑器，少一堆坑。
+ *
+ * 视觉和任务详情页对齐：返回栏 + 扁平信息行 + 细线分隔，不用卡片。
  */
 @Composable
 fun PluginDetailScreen(
@@ -56,6 +70,7 @@ fun PluginDetailScreen(
     onOpenWeb: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val web = plugin.type == Plugin.Type.WEB
 
     fun export() {
         val text = PluginManager.export(plugin.id) ?: return
@@ -65,29 +80,37 @@ fun PluginDetailScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // 顶栏：返回 + 标题
+        // 返回栏
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
+                    .background(CardBg)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center
             ) {
-                Text("←", fontSize = 19.sp, color = TextMain)
+                Icon(
+                    imageVector = Icons.Rounded.ChevronLeft,
+                    contentDescription = "返回",
+                    tint = TextMain,
+                    modifier = Modifier.size(24.dp)
+                )
             }
-            Spacer(Modifier.width(4.dp))
             Text(
                 text = "插件详情",
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = TextMain
+                color = TextMain,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(Modifier.size(38.dp))
         }
 
         Column(
@@ -96,243 +119,215 @@ fun PluginDetailScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
         ) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // 概要卡
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(CardBg)
-                    .padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Accent.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("⌘", fontSize = 18.sp, color = Accent, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = plugin.name,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextMain
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "v${plugin.version} · " + if (plugin.type == Plugin.Type.WEB) {
-                                "网页型"
-                            } else {
-                                "${plugin.steps.size} 步解析"
-                            },
-                            fontSize = 11.sp,
-                            color = TextSub
-                        )
-                    }
-                    Switch(
-                        checked = plugin.enabled,
-                        onCheckedChange = onToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = CardBg,
-                            checkedTrackColor = Accent,
-                            uncheckedThumbColor = CardBg,
-                            uncheckedTrackColor = Color(0xFFD5DAE2),
-                            uncheckedBorderColor = Color(0x00000000)
-                        )
+            // ---- 概要：图标 + 名称 + 类型版本
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (web) Accent.copy(alpha = 0.11f) else Color(0xFFEDEFF3)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (web) Icons.Rounded.Public else Icons.Rounded.Link,
+                        contentDescription = null,
+                        tint = if (web) Accent else TextSub,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
-
-                if (plugin.description.isNotBlank()) {
-                    Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = plugin.description,
-                        fontSize = 12.sp,
-                        color = TextSub,
-                        lineHeight = 18.sp
+                        text = plugin.name,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMain,
+                        letterSpacing = (-0.3).sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 22.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (web) "网页型 · v${plugin.version}" else "${plugin.steps.size} 步解析 · v${plugin.version}",
+                        fontSize = 11.sp,
+                        color = TextSub
                     )
                 }
+            }
 
-                Spacer(Modifier.height(14.dp))
-                Text("插件 ID", fontSize = 11.sp, color = TextSub)
-                Spacer(Modifier.height(4.dp))
+            if (plugin.description.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    text = plugin.id,
-                    fontSize = 11.sp,
-                    color = TextMain,
-                    fontFamily = FontFamily.Monospace
+                    text = plugin.description,
+                    fontSize = 12.sp,
+                    color = TextSub,
+                    lineHeight = 18.sp
                 )
             }
 
             Spacer(Modifier.height(16.dp))
 
+            // ---- 启用开关 + ID
+            Line()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("启用", fontSize = 14.sp, color = TextMain)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = if (web) "关闭后工作台不再列出这个网页" else "关闭后这类链接按普通直链处理",
+                        fontSize = 11.sp,
+                        color = TextSub
+                    )
+                }
+                Switch(
+                    checked = plugin.enabled,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = CardBg,
+                        checkedTrackColor = Accent,
+                        uncheckedThumbColor = CardBg,
+                        uncheckedTrackColor = Color(0xFFD5DAE2),
+                        uncheckedBorderColor = Color(0x00000000)
+                    )
+                )
+            }
+            Line()
+
+            InfoLine("插件 ID", plugin.id, mono = true)
+
+            // ---- 插件自己的配置
             if (plugin.config.isNotEmpty()) {
+                SectionLabel("插件设置")
                 PluginConfigSection(plugin)
-                Spacer(Modifier.height(16.dp))
             }
 
-            if (plugin.type == Plugin.Type.WEB) {
-                // 网页型：展示网址 + 打开入口
-                SectionTitle("网页地址")
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .padding(14.dp)
-                ) {
-                    Text(
-                        text = plugin.webUrl.orEmpty(),
-                        fontSize = 11.sp,
-                        color = TextMain,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 17.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "打开后可以直接在网页里操作，网页触发的下载会自动接管到下载器。",
-                        fontSize = 11.sp,
-                        color = TextSub,
-                        lineHeight = 16.sp
-                    )
-                }
+            // ---- 网页型 / 规则型
+            if (web) {
+                SectionLabel("网页地址")
+                Text(
+                    text = plugin.webUrl.orEmpty(),
+                    fontSize = 11.sp,
+                    color = TextMain,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Line()
+                Text(
+                    text = "打开后可以直接在网页里操作，网页触发的下载会自动接管到下载器。",
+                    fontSize = 11.sp,
+                    color = TextSub,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+                Line()
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
 
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Accent)
-                        .clickable { onOpenWeb?.invoke() }
-                        .padding(vertical = 15.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "打开网页",
-                        fontSize = 14.sp,
-                        color = Color.White,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                PillButton(
+                    text = "打开网页",
+                    icon = Icons.Rounded.OpenInNew,
+                    onClick = { onOpenWeb?.invoke() },
+                    primary = true
+                )
             } else {
-                // 规则型：展示匹配规则与解析步骤
-                SectionTitle("匹配规则")
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .padding(14.dp)
-                ) {
-                    Text(
-                        text = plugin.match,
-                        fontSize = 11.sp,
-                        color = TextMain,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 17.sp
-                    )
-                }
+                SectionLabel("匹配规则")
+                Text(
+                    text = plugin.match,
+                    fontSize = 11.sp,
+                    color = TextMain,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
 
-                Spacer(Modifier.height(16.dp))
-
-                SectionTitle("解析步骤")
+                SectionLabel("解析步骤", trailing = "${plugin.steps.size} 步")
                 plugin.steps.forEachIndexed { index, step ->
-                    Column(
+                    Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(CardBg)
-                            .padding(14.dp)
+                            .padding(vertical = 11.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(Accent.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "${index + 1}",
-                                    fontSize = 10.sp,
-                                    color = Accent,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Accent.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                fontSize = 9.sp,
+                                color = Accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 text = step.method,
                                 fontSize = 10.sp,
                                 color = Accent,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.3.sp
                             )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = step.url,
-                            fontSize = 11.sp,
-                            color = TextMain,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 17.sp
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "提取 · ${step.extract.kind.name.lowercase()}" +
-                                if (step.extract.pattern.isNotBlank()) " · ${step.extract.pattern}" else "",
-                            fontSize = 10.sp,
-                            color = TextSub,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        if (step.headers.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                text = step.headers.entries.joinToString(" · ") { "${it.key}: ${it.value}" },
+                                text = step.url,
+                                fontSize = 11.sp,
+                                color = TextMain,
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 17.sp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "提取 · ${step.extract.kind.name.lowercase()}" +
+                                    if (step.extract.pattern.isNotBlank()) " · ${step.extract.pattern}" else "",
                                 fontSize = 10.sp,
                                 color = TextSub,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 15.sp
                             )
+                            if (step.headers.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = step.headers.entries.joinToString(" · ") { "${it.key}: ${it.value}" },
+                                    fontSize = 10.sp,
+                                    color = TextSub,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 15.sp
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Line()
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // 操作
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .clickable { export() }
-                        .padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("导出 JSON", fontSize = 13.sp, color = Accent, fontWeight = FontWeight.Medium)
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .clickable { onDelete() }
-                        .padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("删除插件", fontSize = 13.sp, color = Danger, fontWeight = FontWeight.Medium)
-                }
-            }
+            // ---- 操作
+            PillButton(
+                text = "导出 JSON",
+                icon = Icons.Rounded.ContentCopy,
+                onClick = { export() }
+            )
+            Spacer(Modifier.height(10.dp))
+            PillButton(
+                text = "删除插件",
+                icon = Icons.Rounded.DeleteOutline,
+                tint = Danger,
+                onClick = onDelete
+            )
 
             Spacer(Modifier.height(14.dp))
             Text(
@@ -344,6 +339,91 @@ fun PluginDetailScreen(
 
             Spacer(Modifier.height(32.dp))
         }
+    }
+}
+
+// ---------------------------------------------------------------- 组件
+
+@Composable
+private fun Line() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(DetailLine)
+    )
+}
+
+@Composable
+private fun SectionLabel(text: String, trailing: String? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, fontSize = 12.sp, color = TextSub, modifier = Modifier.weight(1f))
+        if (trailing != null) {
+            Text(trailing, fontSize = 11.sp, color = TextSub.copy(alpha = 0.8f))
+        }
+    }
+}
+
+@Composable
+private fun InfoLine(label: String, value: String, mono: Boolean = false) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(label, fontSize = 12.sp, color = TextSub, modifier = Modifier.width(76.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = value,
+            fontSize = 12.sp,
+            color = TextMain,
+            textAlign = TextAlign.Start,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            lineHeight = 17.sp,
+            modifier = Modifier.weight(1f)
+        )
+    }
+    Line()
+}
+
+/** 通栏按钮：白底、图标 + 文字居中，和任务详情页的「复制下载地址」一个模子。 */
+@Composable
+private fun PillButton(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color = TextMain,
+    primary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (primary) Accent else CardBg)
+            .clickable(onClick = onClick)
+            .padding(vertical = 15.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (primary) Color.White else tint,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            color = if (primary) Color.White else tint,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -362,74 +442,101 @@ private fun PluginConfigSection(plugin: Plugin) {
         PluginManager.saveConfig(plugin.id, values)
     }
 
-    SectionTitle("插件设置")
-    SettingGroup {
-        plugin.config.forEach { field ->
-            when (field.type) {
-                Plugin.ConfigField.FieldType.SWITCH -> {
-                    val on = values[field.key]?.equals("true", ignoreCase = true) == true
-                    SettingRow(
-                        title = field.label,
-                        desc = field.desc.takeIf { it.isNotBlank() },
-                        trailing = {
-                            Switch(
-                                checked = on,
-                                onCheckedChange = { update(field.key, it.toString()) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = CardBg,
-                                    checkedTrackColor = Accent,
-                                    uncheckedThumbColor = CardBg,
-                                    uncheckedTrackColor = Color(0xFFD5DAE2),
-                                    uncheckedBorderColor = Color(0x00000000)
-                                )
-                            )
-                        }
-                    )
-                }
+    Line()
 
-                Plugin.ConfigField.FieldType.SELECT -> {
-                    val current = values[field.key] ?: field.default
-                    val label = field.options.firstOrNull { it.value == current }?.label ?: current
-                    SettingRow(
-                        title = field.label,
-                        desc = field.desc.takeIf { it.isNotBlank() },
-                        trailing = {
-                            Text(
-                                text = label,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Accent
-                            )
-                        }
-                    )
-                    androidx.compose.foundation.layout.Row(
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        field.options.forEach { option ->
-                            SelectChip(
-                                text = option.label,
-                                selected = option.value == current,
-                                onClick = { update(field.key, option.value) }
-                            )
+    plugin.config.forEach { field ->
+        when (field.type) {
+            Plugin.ConfigField.FieldType.SWITCH -> {
+                val on = values[field.key]?.equals("true", ignoreCase = true) == true
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(field.label, fontSize = 14.sp, color = TextMain)
+                        if (field.desc.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(field.desc, fontSize = 11.sp, color = TextSub)
                         }
                     }
-                }
-
-                Plugin.ConfigField.FieldType.TEXT -> {
-                    SettingRow(
-                        title = field.label,
-                        desc = field.desc.takeIf { it.isNotBlank() },
-                        trailing = {
-                            Text(
-                                text = values[field.key] ?: field.default,
-                                fontSize = 12.sp,
-                                color = TextSub,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
+                    Switch(
+                        checked = on,
+                        onCheckedChange = { update(field.key, it.toString()) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = CardBg,
+                            checkedTrackColor = Accent,
+                            uncheckedThumbColor = CardBg,
+                            uncheckedTrackColor = Color(0xFFD5DAE2),
+                            uncheckedBorderColor = Color(0x00000000)
+                        )
                     )
                 }
+                Line()
+            }
+
+            Plugin.ConfigField.FieldType.SELECT -> {
+                val current = values[field.key] ?: field.default
+                val label = field.options.firstOrNull { it.value == current }?.label ?: current
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(field.label, fontSize = 14.sp, color = TextMain)
+                        if (field.desc.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(field.desc, fontSize = 11.sp, color = TextSub)
+                        }
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent
+                    )
+                }
+                Row(
+                    modifier = Modifier.padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    field.options.forEach { option ->
+                        SelectChip(
+                            text = option.label,
+                            selected = option.value == current,
+                            onClick = { update(field.key, option.value) }
+                        )
+                    }
+                }
+                Line()
+            }
+
+            Plugin.ConfigField.FieldType.TEXT -> {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(field.label, fontSize = 14.sp, color = TextMain)
+                        if (field.desc.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(field.desc, fontSize = 11.sp, color = TextSub)
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = values[field.key] ?: field.default,
+                        fontSize = 12.sp,
+                        color = TextSub,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Line()
             }
         }
     }

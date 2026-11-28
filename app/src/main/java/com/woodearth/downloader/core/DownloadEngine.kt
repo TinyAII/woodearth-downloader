@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -47,7 +49,11 @@ class DownloadEngine(
     }
 
     /** 探测，失败抛 IOException。[headers] 会带上 Cookie / Referer 这些站点登录态。 */
-    suspend fun probe(url: String, headers: Map<String, String> = emptyMap()): ProbeResult = withContext(Dispatchers.IO) {
+    suspend fun probe(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        proxy: Proxy? = null,
+    ): ProbeResult = withContext(Dispatchers.IO) {
         // 先 HEAD：拿 Content-Length 与 Accept-Ranges，不传正文
         var length = -1L
         var rangeOk = false
@@ -55,7 +61,7 @@ class DownloadEngine(
         var name: String? = null
 
         try {
-            val conn = open(url, headers)
+            val conn = open(url, headers, proxy)
             conn.requestMethod = "HEAD"
             conn.connect()
             finalUrl = conn.url.toString()
@@ -71,7 +77,7 @@ class DownloadEngine(
 
         // HEAD 拿不到长度，或不确定支持分段时，用 1 字节 Range 实测
         if (length <= 0 || !rangeOk) {
-            val conn = open(url, headers)
+            val conn = open(url, headers, proxy)
             conn.setRequestProperty("Range", "bytes=0-0")
             conn.connect()
             val code = conn.responseCode
@@ -102,20 +108,47 @@ class DownloadEngine(
         )
     }
 
-    /** 按探测结果切分任务。 */
-    fun plan(probe: ProbeResult, headers: Map<String, String> = emptyMap()): DownloadTask {
-        val segments = buildSegments(probe.totalBytes, probe.supportsRange)
+    /** 按探测结果切分任务。[options] 里的分片/连接数/重命名会覆盖全局设置。 */
+    fun plan(
+        probe: ProbeResult,
+        headers: Map<String, String> = emptyMap(),
+        options: TaskOptions = TaskOptions(),
+    ): DownloadTask {
+        val wantedSegments = options.segments ?: config.segments
+        val segments = buildSegments(probe.totalBytes, probe.supportsRange, wantedSegments)
         return DownloadTask(
-            id = "t${System.currentTimeMillis()}",
+            // 用 UUID 而不是时间戳：同一毫秒内建两个任务会撞 id，
+            // 列表用 id 当 key，撞了就会张冠李戴
+            id = java.util.UUID.randomUUID().toString(),
             url = probe.url,
-            fileName = uniqueName(sanitize(probe.fileName)),
+            fileName = uniqueName(fileNameOf(probe, options)),
             totalBytes = probe.totalBytes,
             status = TaskStatus.Queued,
             segments = segments,
             supportsRange = probe.supportsRange,
             createdAt = System.currentTimeMillis(),
             requestHeaders = headers,
+            // 把实际生效的分片/连接数写死进任务：任务从此自包含，
+            // 之后再改全局设置也不会让一个半成品任务的参数前后不一致。
+            options = options.copy(
+                segments = segments.size,
+                connections = options.connections ?: config.connections,
+            ),
         )
+    }
+
+    /**
+     * 用户填了重命名就用它，但没写扩展名时补上原名的扩展名——
+     * 用户输入「我的视频」不该得到一个没有后缀、点不开的文件。
+     */
+    private fun fileNameOf(probe: ProbeResult, options: TaskOptions): String {
+        val raw = options.fileName.trim()
+        val serverName = sanitize(probe.fileName)
+        if (raw.isEmpty()) return serverName
+        val cleaned = sanitize(raw)
+        if (cleaned.contains('.')) return cleaned
+        val ext = serverName.substringAfterLast('.', "")
+        return if (ext.isBlank()) cleaned else "$cleaned.$ext"
     }
 
     /** 同名文件已存在就加序号：否则两个任务会往同一个文件里写，互相破坏。 */
@@ -131,14 +164,13 @@ class DownloadEngine(
         return "$stem ($i)$ext"
     }
 
-    private fun buildSegments(total: Long, rangeOk: Boolean): List<Segment> {
+    private fun buildSegments(total: Long, rangeOk: Boolean, wanted: Int): List<Segment> {
         if (!rangeOk || total <= config.minSegmentBytes) {
             return listOf(Segment(0, 0L, total - 1))
         }
-        val wanted = config.segments.coerceAtLeast(1)
         // 段数不能多于「总大小 / 最小段」：否则每段太小，握手成本盖过并行收益
         val maxBySize = (total / config.minSegmentBytes).toInt().coerceAtLeast(1)
-        val count = minOf(wanted, maxBySize)
+        val count = minOf(wanted.coerceAtLeast(1), maxBySize)
         val chunk = total / count
         return (0 until count).map { i ->
             val start = i * chunk
@@ -194,7 +226,10 @@ class DownloadEngine(
             publish()
             // 分片排成队列，连接数就是并发槽位：槽满即排队，一块下完立刻接下一块。
             // 这样 segments 和 connections 才是两个独立的量——不是"段数=连接数"。
-            val gate = Semaphore(config.connections.coerceAtLeast(1))
+            // 连接数优先用任务自己的（新建下载里可以单独指定），没填才用全局。
+            val wantedConnections = initial.options.connections ?: config.connections
+            val gate = Semaphore(wantedConnections.coerceAtLeast(1))
+            val proxy = proxyOf(initial.options)
             val result = coroutineScope {
                 initial.segments
                     .filterNot { it.done }
@@ -202,7 +237,7 @@ class DownloadEngine(
                         async {
                             gate.withPermit {
                                 runCatching {
-                                    fetchSegment(initial, seg, channel, progress, cancel, ::publish)
+                                    fetchSegment(initial, seg, channel, progress, cancel, proxy, ::publish)
                                 }
                             }
                         }
@@ -237,6 +272,7 @@ class DownloadEngine(
         channel: FileChannel,
         progress: AtomicLongArray,
         cancel: AtomicBoolean,
+        proxy: Proxy?,
         publish: () -> Unit,
     ) {
         var offset = seg.offset
@@ -245,7 +281,7 @@ class DownloadEngine(
         while (offset <= seg.end) {
             if (cancel.get()) return
             try {
-                val conn = open(task.url, task.requestHeaders)
+                val conn = open(task.url, task.requestHeaders, proxy)
                 conn.setRequestProperty("Range", "bytes=$offset-${seg.end}")
                 conn.connectTimeout = CONNECT_TIMEOUT
                 conn.readTimeout = READ_TIMEOUT
@@ -285,8 +321,16 @@ class DownloadEngine(
         }
     }
 
-    private fun open(url: String, headers: Map<String, String> = emptyMap()): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
+    private fun open(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        proxy: Proxy? = null,
+    ): HttpURLConnection {
+        val conn = (if (proxy != null) {
+            URL(url).openConnection(proxy)
+        } else {
+            URL(url).openConnection()
+        }) as HttpURLConnection
         conn.instanceFollowRedirects = true
         conn.requestMethod = "GET"
         conn.setRequestProperty("User-Agent", USER_AGENT)
@@ -300,6 +344,32 @@ class DownloadEngine(
             }
         }
         return conn
+    }
+
+    /**
+     * 把任务里的代理配置翻译成 java.net.Proxy。
+     * 返回 null 表示「不指定」，交给默认 ProxySelector 处理（也就是系统行为）。
+     */
+    private fun proxyOf(options: TaskOptions): Proxy? = when (options.proxyMode) {
+        ProxyMode.DIRECT -> Proxy.NO_PROXY
+        ProxyMode.SYSTEM, ProxyMode.GLOBAL -> null
+        ProxyMode.CUSTOM -> parseProxySpec(options.proxySpec)
+    }
+
+    /**
+     * 解析 `127.0.0.1:7890` / `socks5://127.0.0.1:1080` 这类写法。
+     * 没写端口时给个合理默认：HTTP 8080、SOCKS 1080。
+     */
+    private fun parseProxySpec(spec: String): Proxy? {
+        val s = spec.trim()
+        if (s.isEmpty()) return null
+        val type = if (s.startsWith("socks", ignoreCase = true)) Proxy.Type.SOCKS else Proxy.Type.HTTP
+        val hostPort = if (s.contains("://")) s.substringAfter("://") else s
+        val host = hostPort.substringBeforeLast(':', hostPort).trim()
+        val port = hostPort.substringAfterLast(':', "").toIntOrNull()
+            ?: if (type == Proxy.Type.SOCKS) 1080 else 8080
+        if (host.isBlank() || port !in 1..65535) return null
+        return runCatching { Proxy(type, InetSocketAddress(host, port)) }.getOrNull()
     }
 
     private fun fileNameFrom(url: String, disposition: String?): String? {

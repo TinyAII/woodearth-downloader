@@ -5,31 +5,47 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,12 +56,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.woodearth.downloader.LaunchIntake
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginFetcher
 import com.woodearth.downloader.core.plugin.PluginManager
@@ -54,9 +72,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 行分隔线。和下载页同一个色值，两页的列表看起来才是一套。 */
+private val PluginRowDivider = Color(0xFFE1E5EC)
+
 /**
- * 插件页：列表 + 添加。
- * 添加支持两条路——GitHub 仓库地址，或本地 JSON 文件。
+ * 插件管理页：列表 + 添加。
+ * 视觉和下载页对齐——大标题、右上圆形添加入口、扁平列表（无卡片，靠细线分隔）。
  */
 @Composable
 fun PluginsScreen() {
@@ -74,28 +95,28 @@ fun PluginsScreen() {
     }
 
     // 外部唤起「添加插件」（深链 / adb / 通知）
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        com.woodearth.downloader.LaunchIntake.addPlugin.collect { want ->
+    LaunchedEffect(Unit) {
+        LaunchIntake.addPlugin.collect { want ->
             if (!want) return@collect
-            com.woodearth.downloader.LaunchIntake.addPlugin.value = false
+            LaunchIntake.addPlugin.value = false
             showAdd = true
         }
     }
     var autoRepo by remember { mutableStateOf<String?>(null) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        com.woodearth.downloader.LaunchIntake.pluginRepo.collect { repo ->
+    LaunchedEffect(Unit) {
+        LaunchIntake.pluginRepo.collect { repo ->
             if (repo.isNullOrBlank()) return@collect
-            com.woodearth.downloader.LaunchIntake.pluginRepo.value = null
+            LaunchIntake.pluginRepo.value = null
             autoRepo = repo
             showAdd = true
         }
     }
 
     // 外部要求打开某个插件的详情（通知 / 深链）
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        com.woodearth.downloader.LaunchIntake.pluginDetail.collect { id ->
+    LaunchedEffect(Unit) {
+        LaunchIntake.pluginDetail.collect { id ->
             if (id.isNullOrBlank()) return@collect
-            com.woodearth.downloader.LaunchIntake.pluginDetail.value = null
+            LaunchIntake.pluginDetail.value = null
             // 一律进详情页（静态配置），要「用」插件去工作台
             PluginManager.plugins.value.firstOrNull { it.id == id }?.let { detail = it }
         }
@@ -120,41 +141,87 @@ fun PluginsScreen() {
         return
     }
 
+    val enabledCount = plugins.count { it.enabled }
+
     Column(Modifier.fillMaxSize()) {
-        PageHeader(
-            title = "管理",
-            subtitle = when {
-                plugins.isEmpty() -> "添加、启用或删除插件"
-                else -> "${plugins.count { it.enabled }} / ${plugins.size} 个已启用"
-            }
+        // 标题 + 右上角添加
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = { showAdd = true }) {
-                Text("添加", fontSize = 13.sp, color = Accent, fontWeight = FontWeight.Medium)
+            Text(
+                text = "插件",
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextMain,
+                letterSpacing = (-1).sp,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Accent)
+                    .clickable { showAdd = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "添加插件",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
+
+        // 「已安装」+ 计数
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "已安装",
+                fontSize = 13.sp,
+                color = TextMain,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (plugins.isEmpty()) {
+                    "0 个"
+                } else {
+                    "${plugins.size} 个 · $enabledCount 启用"
+                },
+                fontSize = 11.sp,
+                color = TextSub
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         if (plugins.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyHint(
-                    glyph = "+",
+                    icon = Icons.Rounded.Extension,
                     title = "还没有插件",
-                    desc = "点右上角添加，支持 GitHub 仓库或本地文件"
+                    desc = "点右上角 + 添加，支持 GitHub 仓库或本地文件"
                 )
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)
             ) {
-                items(plugins, key = { it.id }) { plugin ->
-                    PluginCard(
+                itemsIndexed(plugins, key = { _, p -> p.id }) { index, plugin ->
+                    PluginRow(
                         plugin = plugin,
-                        // 管理页点任何插件都先进详情（静态配置页）——
-                        // 「运行插件」是工作台的事，这里只负责配置
+                        isLast = index == plugins.lastIndex,
                         onOpen = { detail = plugin },
-                        onToggle = { PluginManager.setEnabled(plugin.id, it) },
-                        onDelete = { pendingDelete = plugin }
+                        onToggle = { PluginManager.setEnabled(plugin.id, it) }
                     )
                 }
             }
@@ -162,7 +229,7 @@ fun PluginsScreen() {
     }
 
     if (showAdd) {
-        AddPluginDialog(
+        AddPluginSheet(
             initialRepo = autoRepo,
             onDismiss = {
                 showAdd = false
@@ -199,111 +266,116 @@ fun PluginsScreen() {
     }
 }
 
+/**
+ * 一行插件。和下载页的任务行同一套语言：
+ * 无卡片、图标 + 名称/元信息 + 右侧开关、行上下细线。
+ */
 @Composable
-private fun PluginCard(
+private fun PluginRow(
     plugin: Plugin,
+    isLast: Boolean,
     onOpen: () -> Unit,
     onToggle: (Boolean) -> Unit,
-    onDelete: () -> Unit,
 ) {
-    Card(
-        onClick = onOpen,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBg),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val web = plugin.type == Plugin.Type.WEB
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = plugin.name,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (plugin.enabled) TextMain else TextSub
-                    )
-                    if (plugin.description.isNotBlank()) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = plugin.description,
-                            fontSize = 11.sp,
-                            color = TextSub,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                androidx.compose.material3.Switch(
-                    checked = plugin.enabled,
-                    onCheckedChange = onToggle,
-                    colors = androidx.compose.material3.SwitchDefaults.colors(
-                        checkedThumbColor = CardBg,
-                        checkedTrackColor = Accent,
-                        uncheckedThumbColor = CardBg,
-                        uncheckedTrackColor = Color(0xFFD5DAE2),
-                        uncheckedBorderColor = Color(0x00000000)
-                    )
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
-
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(PluginRowDivider)
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFFF6F7F9))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (plugin.enabled) Accent.copy(alpha = 0.1f) else Color(0xFFEDEFF3)),
+                contentAlignment = Alignment.Center
             ) {
+                Icon(
+                    imageVector = if (web) Icons.Rounded.Public else Icons.Rounded.Link,
+                    contentDescription = null,
+                    tint = if (plugin.enabled) Accent else TextSub,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = plugin.match,
-                    fontSize = 10.sp,
+                    text = plugin.name,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (plugin.enabled) TextMain else TextSub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = pluginMeta(plugin),
+                    fontSize = 10.5.sp,
                     color = TextSub,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-
-            Spacer(Modifier.height(6.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "${plugin.steps.size} 步 · v${plugin.version}",
-                    fontSize = 10.sp,
-                    color = TextSub
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = plugin.enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = CardBg,
+                    checkedTrackColor = Accent,
+                    uncheckedThumbColor = CardBg,
+                    uncheckedTrackColor = Color(0xFFD5DAE2),
+                    uncheckedBorderColor = Color(0x00000000)
                 )
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp)
-                ) {
-                    Text("删除", fontSize = 12.sp, color = TextSub)
-                }
-            }
+            )
+        }
+        if (isLast) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(PluginRowDivider)
+            )
         }
     }
 }
 
+/** 元信息一行说清楚「这是什么插件、指向哪」。原来是灰底盒子里塞正则，太吵。 */
+private fun pluginMeta(plugin: Plugin): String = if (plugin.type == Plugin.Type.WEB) {
+    val host = runCatching { java.net.URL(plugin.webUrl.orEmpty()).host }.getOrNull()
+    "网页 · ${host ?: "未设置地址"}"
+} else {
+    "规则 · ${plugin.steps.size} 步 · v${plugin.version}"
+}
+
 /**
- * 添加插件。
+ * 添加插件面板。
  *
- * 两条路：
- *  - GitHub：填 `owner/repo`，从仓库根目录取 plugin.json；
- *  - 本地：直接选 .json 文件，不用手输内容。
- *
+ * 两条路：GitHub 仓库（取 plugin.json），或本地 .json 文件。
  * 警示文案按真实风险写：插件是纯数据、不执行代码，风险不在「搞坏 App」，
  * 而在「它会代你发请求」——所以重点是来源可信，不是权限。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddPluginDialog(
+private fun AddPluginSheet(
     initialRepo: String? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var input by remember { mutableStateOf(initialRepo.orEmpty()) }
     var loading by remember { mutableStateOf(false) }
@@ -361,102 +433,87 @@ private fun AddPluginDialog(
     }
 
     // 外部指定了仓库：进来就直接装，省掉再点一次
-    androidx.compose.runtime.LaunchedEffect(initialRepo) {
+    LaunchedEffect(initialRepo) {
         if (!initialRepo.isNullOrBlank()) install(initialRepo)
     }
 
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = { if (!loading) onDismiss() }
+    ModalBottomSheet(
+        onDismissRequest = { if (!loading) onDismiss() },
+        sheetState = sheetState,
+        containerColor = Bg
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(CardBg)
-                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .imePadding()
+                .padding(horizontal = 20.dp)
         ) {
-            // 标题 + 右上角关闭
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "添加插件",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextMain,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = !loading) { onDismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("✕", fontSize = 15.sp, color = TextSub)
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
             Text(
-                text = "输入 GitHub 仓库地址，或从本地文件导入。",
+                text = "添加插件",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextMain,
+                letterSpacing = (-0.4).sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "插件是纯数据的 JSON，不会执行代码。",
                 fontSize = 12.sp,
                 color = TextSub
             )
 
             Spacer(Modifier.height(14.dp))
 
-            // 输入框
-            Box(
+            Text("GitHub 仓库", fontSize = 12.sp, color = TextSub)
+            Spacer(Modifier.height(6.dp))
+            TextField(
+                value = input,
+                onValueChange = {
+                    input = it
+                    error = null
+                },
+                singleLine = true,
+                placeholder = {
+                    Text("owner/repo", fontSize = 13.sp, color = TextSub.copy(alpha = 0.7f))
+                },
+                textStyle = TextStyle(fontSize = 14.sp, color = TextMain),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = RoundedCornerShape(13.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                    cursorColor = Accent
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // 本地文件：白底整行，和上面输入框同一套形状
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFFF6F7F9))
-                    .padding(horizontal = 14.dp, vertical = 13.dp)
-            ) {
-                androidx.compose.foundation.text.BasicTextField(
-                    value = input,
-                    onValueChange = {
-                        input = it
-                        error = null
-                    },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(
-                        fontSize = 13.sp,
-                        color = TextMain
-                    ),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Accent),
-                    decorationBox = { inner ->
-                        Box {
-                            if (input.isEmpty()) {
-                                Text(
-                                    "例如 owner/repo",
-                                    fontSize = 13.sp,
-                                    color = TextSub.copy(alpha = 0.75f)
-                                )
-                            }
-                            inner()
-                        }
-                    }
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // 本地文件入口：整块可点，直接开系统文件选择器
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFFF1F3F6))
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Color.White)
                     .clickable(enabled = !loading) {
                         error = null
                         picker.launch(arrayOf("application/json", "text/plain", "*/*"))
                     }
-                    .padding(vertical = 13.dp),
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "从本地文件导入",
                     fontSize = 13.sp,
+                    color = TextMain,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "选择文件",
+                    fontSize = 12.sp,
                     color = Accent,
                     fontWeight = FontWeight.Medium
                 )
@@ -464,7 +521,7 @@ private fun AddPluginDialog(
 
             Spacer(Modifier.height(14.dp))
 
-            // 风险提示：文案按真实风险写（插件是数据，风险在「代你发请求」）
+            // 风险提示
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -473,7 +530,12 @@ private fun AddPluginDialog(
                     .border(1.dp, Color(0xFFF3E3BC), RoundedCornerShape(12.dp))
                     .padding(12.dp)
             ) {
-                Text("⚠", fontSize = 12.sp, color = Color(0xFFB7791F))
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = Color(0xFFB7791F),
+                    modifier = Modifier.size(13.dp)
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "请确认插件来源可信。插件会代你发起网络请求，" +
@@ -492,13 +554,12 @@ private fun AddPluginDialog(
 
             Spacer(Modifier.height(16.dp))
 
-            // 通栏主按钮
             Button(
                 onClick = { install(input) },
                 enabled = input.isNotBlank() && !loading,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Accent,
@@ -509,14 +570,16 @@ private fun AddPluginDialog(
             ) {
                 if (loading) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
                         color = Color.White
                     )
                 } else {
-                    Text("安装", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("安装", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

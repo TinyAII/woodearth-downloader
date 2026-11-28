@@ -44,6 +44,7 @@ import com.woodearth.downloader.ui.PluginDrawer
 import com.woodearth.downloader.ui.PluginWorkspaceScreen
 import com.woodearth.downloader.ui.PluginsScreen
 import com.woodearth.downloader.ui.SettingsScreen
+import com.woodearth.downloader.ui.TaskDetailScreen
 import com.woodearth.downloader.ui.TextMain
 import com.woodearth.downloader.ui.TextSub
 import com.woodearth.downloader.ui.WorkspaceState
@@ -199,5 +200,8 @@ private fun AppRoot(initialTab: Int = 0) {
         }
 
         PluginDrawer(onManagePlugins = { tab = 2 })
+
+        // 任务详情盖在最上层（含底部导航），所以和抽屉一样画在 Scaffold 之后
+        TaskDetailScreen()
     }
 }

@@ -1,6 +1,9 @@
 package com.woodearth.downloader.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.Icons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -170,7 +173,12 @@ fun PluginDrawer(onManagePlugins: () -> Unit) {
                             .background(Accent.copy(alpha = 0.1f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("+", fontSize = 16.sp, color = Accent, fontWeight = FontWeight.Bold)
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = Accent,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                     Spacer(Modifier.width(12.dp))
                     Text(

@@ -54,9 +54,42 @@ class TaskStore(private val file: File) {
             .put("status", t.status.name)
             .put("range", t.supportsRange)
             .put("created", t.createdAt)
+            .put("activeMs", t.activeMillis)
             .put("uri", t.publicUri ?: "")
             .put("headers", JSONObject(t.requestHeaders as Map<*, *>))
             .put("segments", segs)
+            .put("opt", writeOptions(t.options))
+    }
+
+    private fun writeOptions(o: TaskOptions): JSONObject = JSONObject().apply {
+        put("name", o.fileName)
+        o.segments?.let { put("seg", it) }
+        o.connections?.let { put("conn", it) }
+        put("proxyMode", o.proxyMode.name)
+        put("proxySpec", o.proxySpec)
+        put("cookie", o.cookie)
+        put("referer", o.referer)
+        put("headers", JSONObject(o.extraHeaders as Map<*, *>))
+        put("tree", o.saveTreeUri ?: "")
+    }
+
+    private fun parseOptions(o: JSONObject?): TaskOptions {
+        if (o == null) return TaskOptions()
+        return TaskOptions(
+            fileName = o.optString("name"),
+            segments = o.optInt("seg", 0).takeIf { it > 0 },
+            connections = o.optInt("conn", 0).takeIf { it > 0 },
+            proxyMode = runCatching {
+                ProxyMode.valueOf(o.optString("proxyMode", ProxyMode.DIRECT.name))
+            }.getOrDefault(ProxyMode.DIRECT),
+            proxySpec = o.optString("proxySpec"),
+            cookie = o.optString("cookie"),
+            referer = o.optString("referer"),
+            extraHeaders = o.optJSONObject("headers")?.let { h ->
+                h.keys().asSequence().associateWith { k -> h.optString(k) }
+            } ?: emptyMap(),
+            saveTreeUri = o.optString("tree").takeIf { it.isNotBlank() },
+        )
     }
 
     private fun parseTask(o: JSONObject): DownloadTask {
@@ -86,6 +119,8 @@ class TaskStore(private val file: File) {
             requestHeaders = o.optJSONObject("headers")?.let { h ->
                 h.keys().asSequence().associateWith { k -> h.optString(k) }
             } ?: emptyMap(),
+            options = parseOptions(o.optJSONObject("opt")),
+            activeMillis = o.optLong("activeMs"),
         )
     }
 }

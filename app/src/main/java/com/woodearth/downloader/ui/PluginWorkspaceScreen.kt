@@ -1,6 +1,11 @@
 package com.woodearth.downloader.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,7 +79,12 @@ fun PluginWorkspaceScreen(onManagePlugins: () -> Unit = {}) {
                     .clickable { WorkspaceState.drawerOpen = true },
                 contentAlignment = Alignment.Center
             ) {
-                Text("☰", fontSize = 17.sp, color = TextMain)
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "插件列表",
+                    tint = TextMain,
+                    modifier = Modifier.size(21.dp)
+                )
             }
             Spacer(Modifier.width(2.dp))
             Column(Modifier.weight(1f)) {
@@ -131,7 +141,12 @@ private fun NoPluginHint(onManagePlugins: () -> Unit) {
                 .background(Accent.copy(alpha = 0.1f)),
             contentAlignment = Alignment.Center
         ) {
-            Text("+", fontSize = 26.sp, color = Accent, fontWeight = FontWeight.Bold)
+            Icon(
+                imageVector = Icons.Rounded.Extension,
+                contentDescription = null,
+                tint = Accent,
+                modifier = Modifier.size(28.dp)
+            )
         }
         Spacer(Modifier.height(16.dp))
         Text("还没有插件", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain)
@@ -166,7 +181,12 @@ private fun RulePluginHint(plugin: Plugin) {
                 .background(Accent.copy(alpha = 0.1f)),
             contentAlignment = Alignment.Center
         ) {
-            Text("⌘", fontSize = 24.sp, color = Accent, fontWeight = FontWeight.Bold)
+            Icon(
+                imageVector = Icons.Rounded.Link,
+                contentDescription = null,
+                tint = Accent,
+                modifier = Modifier.size(27.dp)
+            )
         }
         Spacer(Modifier.height(16.dp))
         Text(

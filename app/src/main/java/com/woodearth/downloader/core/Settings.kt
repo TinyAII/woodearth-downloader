@@ -3,7 +3,7 @@ package com.woodearth.downloader.core
 import android.content.Context
 
 /**
- * 用户设置。目前只有引擎参数，全部落地在 SharedPreferences。
+ * 用户设置。引擎参数 + 全局代理，全部落地在 SharedPreferences。
  * 读的时候统一过一遍 clamp，防止旧版本写入的越界值把引擎带崩。
  */
 object Settings {
@@ -11,6 +11,8 @@ object Settings {
     private const val KEY_SEGMENTS = "segments"
     private const val KEY_CONNECTIONS = "connections"
     private const val KEY_SPEED_LIMIT = "speedLimit"
+    private const val KEY_PROXY_MODE = "proxyMode"
+    private const val KEY_PROXY_SPEC = "proxySpec"
 
     fun load(context: Context): EngineConfig {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -32,4 +34,31 @@ object Settings {
             .putLong(KEY_SPEED_LIMIT, config.speedLimit)
             .apply()
     }
+
+    /**
+     * 全局代理。任务的代理设成「跟随全局」时用的就是这份。
+     * 默认直连——不能默认走系统代理，否则有些机型上没配代理反而更慢。
+     */
+    fun loadProxy(context: Context): GlobalProxy {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val mode = runCatching {
+            ProxyMode.valueOf(p.getString(KEY_PROXY_MODE, ProxyMode.DIRECT.name).orEmpty())
+        }.getOrDefault(ProxyMode.DIRECT)
+        // GLOBAL 对全局设置本身没有意义，遇到当直连处理
+        val safe = if (mode == ProxyMode.GLOBAL) ProxyMode.DIRECT else mode
+        return GlobalProxy(safe, p.getString(KEY_PROXY_SPEC, "").orEmpty())
+    }
+
+    fun saveProxy(context: Context, proxy: GlobalProxy) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PROXY_MODE, proxy.mode.name)
+            .putString(KEY_PROXY_SPEC, proxy.spec)
+            .apply()
+    }
 }
+
+data class GlobalProxy(
+    val mode: ProxyMode = ProxyMode.DIRECT,
+    val spec: String = "",
+)

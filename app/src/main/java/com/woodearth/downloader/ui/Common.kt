@@ -1,6 +1,9 @@
 package com.woodearth.downloader.ui
 
 import androidx.compose.foundation.background
+import com.woodearth.downloader.core.DownloadTask
+import androidx.compose.foundation.Canvas
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,13 +19,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.woodearth.downloader.core.TaskStatus
@@ -70,17 +82,6 @@ fun PageHeader(
         }
         actions()
     }
-}
-
-@Composable
-fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        color = TextSub,
-        modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp)
-    )
 }
 
 @Composable
@@ -133,54 +134,12 @@ fun FileTile(fileName: String) {
     }
 }
 
-/** 设置页的分组卡片：一个标题 + 若干行。 */
 @Composable
-fun SettingGroup(
-    title: String? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        if (title != null) SectionTitle(title)
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(CardBg)
-                .padding(vertical = 4.dp),
-            content = content
-        )
-    }
-}
-
-/** 设置页的一行：左侧标题与说明，右侧可选控件。 */
-@Composable
-fun SettingRow(
+fun EmptyHint(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
-    desc: String? = null,
-    trailing: @Composable RowScope.() -> Unit = {},
+    desc: String,
 ) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 14.sp, color = TextMain)
-                if (desc != null) {
-                    Spacer(Modifier.height(3.dp))
-                    Text(desc, fontSize = 11.sp, color = TextSub)
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            trailing()
-        }
-    }
-}
-
-@Composable
-fun EmptyHint(glyph: String, title: String, desc: String) {
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -193,12 +152,55 @@ fun EmptyHint(glyph: String, title: String, desc: String) {
                 .background(Accent.copy(alpha = 0.1f)),
             contentAlignment = Alignment.Center
         ) {
-            Text(glyph, fontSize = 26.sp, color = Accent, fontWeight = FontWeight.Bold)
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Accent,
+                modifier = Modifier.size(28.dp)
+            )
         }
         Spacer(Modifier.height(18.dp))
         Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
         Spacer(Modifier.height(6.dp))
         Text(desc, fontSize = 12.sp, color = TextSub)
+    }
+}
+
+/**
+ * 分段进度条：一格一段，按已下载比例给蓝色深浅。
+ * 列表页用 4dp 细条，详情页用 12dp，同一个组件两处共用。
+ */
+@Composable
+fun SegmentBar(
+    task: DownloadTask,
+    height: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.fillMaxWidth().height(height)) {
+        val segments = task.segments
+        if (segments.isEmpty()) return@Canvas
+        val n = segments.size
+        val gap = if (n > 64) 0.5.dp.toPx() else 1.5.dp.toPx()
+        val slot = (size.width - gap * (n - 1)) / n
+        segments.forEach { seg ->
+            val x = seg.index * (slot + gap)
+            drawRect(
+                color = TrackColor,
+                topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
+                size = androidx.compose.ui.geometry.Size(slot, size.height)
+            )
+            val ratio = if (seg.length > 0) {
+                (seg.downloaded.toFloat() / seg.length).coerceIn(0f, 1f)
+            } else 0f
+            if (ratio > 0f) {
+                drawRect(
+                    // 没下完的段淡一些，一眼能分出「完成的」和「正在下的」
+                    color = Accent.copy(alpha = 0.35f + 0.65f * ratio),
+                    topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
+                    size = androidx.compose.ui.geometry.Size(slot * ratio, size.height)
+                )
+            }
+        }
     }
 }
 
@@ -219,4 +221,60 @@ fun SelectChip(text: String, selected: Boolean, onClick: () -> Unit) {
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
         )
     }
+}
+
+/** 数字输入弹窗，设置页和新建下载共用。 */
+@Composable
+fun NumberDialog(
+    title: String,
+    initial: String,
+    hint: String,
+    maxDigits: Int,
+    validate: (Int) -> Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    var text by remember { mutableStateOf(initial) }
+    val parsed = text.toIntOrNull()
+    val valid = parsed != null && validate(parsed)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        title = { Text(title, fontSize = 17.sp, color = TextMain) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { input ->
+                        text = input.filter { it.isDigit() }.take(maxDigits)
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = text.isNotEmpty() && !valid,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = hint,
+                    fontSize = 11.sp,
+                    color = if (text.isNotEmpty() && !valid) Danger else TextSub
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (parsed != null) onConfirm(parsed) },
+                enabled = valid
+            ) {
+                Text("确定", fontSize = 13.sp, color = if (valid) Accent else TextSub)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", fontSize = 13.sp, color = TextSub)
+            }
+        }
+    )
 }
