@@ -26,6 +26,7 @@ object PluginManager {
         val d = File(context.filesDir, DIR)
         d.mkdirs()
         dir = d
+        PluginSessionStore.init(context)
         reload()
     }
 
@@ -132,7 +133,9 @@ object PluginManager {
      */
     suspend fun resolveAll(url: String): List<PluginEngine.ResolvedFile> {
         val match = PluginEngine.match(_plugins.value, url) ?: return emptyList()
-        return PluginEngine.resolveAll(match, url, loadConfig(match.plugin))
+        // 有登录态就带上，网盘这类站点不给 cookie 连列表都拿不到
+        val seed = PluginSessionStore.load(match.plugin.id)?.cookies ?: emptyMap()
+        return PluginEngine.resolveAll(match, url, loadConfig(match.plugin), seed)
     }
 
     /** 只要第一条地址的老接口。 */
@@ -140,6 +143,26 @@ object PluginManager {
 
     /** 找出会处理这个链接的插件（给界面提示用）。 */
     fun matchedPlugin(url: String): Plugin? = PluginEngine.match(_plugins.value, url)?.plugin
+
+    // ---------- 登录态 ----------
+
+    fun session(pluginId: String): PluginSessionStore.Stored? = PluginSessionStore.load(pluginId)
+
+    fun saveSession(pluginId: String, cookies: Map<String, Map<String, String>>) {
+        PluginSessionStore.save(pluginId, cookies)
+    }
+
+    fun clearSession(pluginId: String) {
+        PluginSessionStore.clear(pluginId)
+    }
+
+    /** 表单登录：跑一次登录接口，成功后把 cookie 存下来。密码不保存。 */
+    suspend fun loginForm(plugin: Plugin, values: Map<String, String>): Result<Unit> {
+        val login = plugin.login ?: return Result.failure(IllegalStateException("这个插件没声明登录"))
+        return PluginEngine.loginForm(login, values).map { cookies ->
+            PluginSessionStore.save(plugin.id, cookies)
+        }
+    }
 
     // ---------- 插件配置 ----------
 

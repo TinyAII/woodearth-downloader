@@ -34,8 +34,47 @@ data class Plugin(
     val webUrl: String? = null,
     /** 插件自己的配置项，在详情页渲染成开关/选项。 */
     val config: List<ConfigField> = emptyList(),
+    /** 登录方式。有它，详情页才会出现「登录」入口，解析时才会带上登录态。 */
+    val login: Login? = null,
 ) {
     enum class Type { RULE, WEB }
+
+    /**
+     * 怎么拿到登录态。
+     *
+     * [Type.WEB] 打开网页让用户自己登录（扫码、账号密码、验证码都走真浏览器），
+     * App 在登录完成后从 WebView 的 cookie 桶里收走；
+     * [Type.FORM] 由引擎在后台 POST 一次登录接口，直接拿 Set-Cookie。
+     *
+     * 密码只在 FORM 登录那一刻用，不落盘。
+     */
+    data class Login(
+        val type: Type,
+        /** WEB：登录页地址；FORM：登录接口地址。 */
+        val url: String,
+        /** 收哪些域的 cookie。留空就只认 [url] 自己的域。 */
+        val domains: List<String> = emptyList(),
+        val method: String = "POST",
+        val body: String? = null,
+        val headers: Map<String, String> = emptyMap(),
+        /** FORM 登录要用户填的字段。 */
+        val fields: List<Field> = emptyList(),
+        /** 判定登录成功。不填 url 就只看登录响应本身。 */
+        val done: Done? = null,
+        /** 只是给界面提示「多久可能过期」，不硬卡。 */
+        val expiresHint: Int = 0,
+    ) {
+        enum class Type { WEB, FORM }
+
+        data class Field(
+            val key: String,
+            val label: String,
+            /** 密码这类字段：输入框打码，且不落盘。 */
+            val secret: Boolean = false,
+        )
+
+        data class Done(val url: String = "", val contains: String = "")
+    }
 
     /**
      * 一项插件配置。值统一按字符串存，类型只影响渲染方式——
@@ -166,8 +205,52 @@ data class Plugin(
                 type = type,
                 webUrl = webUrl,
                 config = config,
+                login = parseLogin(o.optJSONObject("login")),
             )
         }.getOrNull()
+
+        private fun parseLogin(l: JSONObject?): Login? {
+            if (l == null) return null
+            val url = l.optString("url")
+            if (url.isBlank()) return null
+            val type = runCatching {
+                Login.Type.valueOf(l.optString("type", "web").uppercase())
+            }.getOrDefault(Login.Type.WEB)
+            val domains = l.optJSONArray("domains")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+            } ?: emptyList()
+            val fields = l.optJSONArray("fields")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val f = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val key = f.optString("key").trim()
+                    if (key.isBlank()) return@mapNotNull null
+                    Login.Field(
+                        key = key,
+                        label = f.optString("label", key),
+                        secret = f.optBoolean("secret", false),
+                    )
+                }
+            } ?: emptyList()
+            val done = l.optJSONObject("done")?.let { d ->
+                Login.Done(
+                    url = d.optString("url"),
+                    contains = d.optString("contains"),
+                )
+            }
+            return Login(
+                type = type,
+                url = url,
+                domains = domains,
+                method = l.optString("method", "POST").uppercase(),
+                body = l.optString("body").takeIf { it.isNotBlank() },
+                headers = l.optJSONObject("headers")?.let { h ->
+                    h.keys().asSequence().associateWith { k -> h.getString(k) }
+                } ?: emptyMap(),
+                fields = fields,
+                done = done,
+                expiresHint = l.optInt("expiresHint", 0),
+            )
+        }
 
         private fun parseStep(s: JSONObject): Step? {
             val extractObj = s.optJSONObject("extract")
@@ -232,6 +315,36 @@ data class Plugin(
             if (p.config.isNotEmpty()) {
                 put("config", JSONArray().apply { p.config.forEach { put(configJson(it)) } })
             }
+            p.login?.let { put("login", loginJson(it)) }
+        }
+
+        private fun loginJson(l: Login): JSONObject = JSONObject().apply {
+            put("type", l.type.name.lowercase())
+            put("url", l.url)
+            if (l.domains.isNotEmpty()) {
+                put("domains", JSONArray().apply { l.domains.forEach { put(it) } })
+            }
+            put("method", l.method)
+            l.body?.let { put("body", it) }
+            if (l.headers.isNotEmpty()) put("headers", JSONObject(l.headers as Map<*, *>))
+            if (l.fields.isNotEmpty()) {
+                put("fields", JSONArray().apply {
+                    l.fields.forEach { f ->
+                        put(JSONObject().apply {
+                            put("key", f.key)
+                            put("label", f.label)
+                            if (f.secret) put("secret", true)
+                        })
+                    }
+                })
+            }
+            l.done?.let { d ->
+                put("done", JSONObject().apply {
+                    if (d.url.isNotBlank()) put("url", d.url)
+                    if (d.contains.isNotBlank()) put("contains", d.contains)
+                })
+            }
+            if (l.expiresHint > 0) put("expiresHint", l.expiresHint)
         }
 
         private fun stepJson(s: Step): JSONObject = JSONObject().apply {

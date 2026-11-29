@@ -89,19 +89,36 @@ object PluginEngine {
         match: Match,
         originalUrl: String,
         config: Map<String, String> = emptyMap(),
+        /** 已保存的登录态：域名 → cookie。解析时先灌进会话。 */
+        seed: Map<String, Map<String, String>> = emptyMap(),
     ): List<ResolvedFile> = withContext(Dispatchers.IO) {
-        val run = Run(match, originalUrl, config)
+        val run = Run(match.groups, match.plugin.steps, originalUrl, config, seed)
         runCatching { run.execute() }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 表单登录：按插件声明的登录接口发一次请求，成功就把这次会话的 cookie 交出去。
+     * 密码只在这一次请求里用，不落盘。
+     */
+    suspend fun loginForm(
+        login: Plugin.Login,
+        values: Map<String, String>,
+    ): Result<Map<String, Map<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            Run(emptyList(), emptyList(), login.url, emptyMap(), emptyMap()).formLogin(login, values)
+        }.getOrElse { Result.failure(it) }
     }
 
     // ---------------------------------------------------------------- 执行
 
     private class Run(
-        private val match: Match,
+        private val groups: List<String>,
+        private val steps: List<Plugin.Step>,
         private val originalUrl: String,
         private val config: Map<String, String>,
+        seed: Map<String, Map<String, String>>,
     ) {
-        private val session = Session()
+        private val session = Session(seed)
         private val results = mutableListOf<ResolvedFile>()
         private var requests = 0
 
@@ -109,7 +126,7 @@ object PluginEngine {
             val scope = Scope(null)
             scope.put("url", originalUrl)
             var last = ""
-            val ok = walk(match.plugin.steps, scope) { value -> last = value }
+            val ok = walk(steps, scope) { value -> last = value }
             if (!ok) return emptyList()
             // 没有扇出：最后一个标量结果就是唯一地址
             if (results.isEmpty()) {
@@ -311,6 +328,41 @@ object PluginEngine {
         private fun hasHeader(headers: Map<String, String>, name: String): Boolean =
             headers.keys.any { it.equals(name, true) }
 
+        /**
+         * 表单登录：POST 一次，把会话里的 cookie 交出去。
+         * [values] 是用户填的字段，替换 body 里的 `{key}` 占位。
+         */
+        fun formLogin(
+            login: Plugin.Login,
+            values: Map<String, String>,
+        ): Result<Map<String, Map<String, String>>> {
+            val body = login.body?.let { template ->
+                var out = template
+                values.forEach { (k, v) -> out = out.replace("{$k}", v) }
+                out
+            }
+            val resp = request(login.url, login.method, login.headers, body)
+                ?: return Result.failure(IllegalStateException("登录请求没成功"))
+            val done = login.done
+            val ok = when {
+                done == null -> true
+                done.url.isNotBlank() -> {
+                    val check = request(done.url, "GET", emptyMap(), null)
+                    check != null && (done.contains.isBlank() || check.body.contains(done.contains))
+                }
+
+                else -> done.contains.isBlank() || resp.body.contains(done.contains)
+            }
+            if (!ok) {
+                return Result.failure(IllegalStateException("登录没通过：账号密码不对，或者站点要验证码"))
+            }
+            val cookies = session.snapshot()
+            if (cookies.isEmpty()) {
+                return Result.failure(IllegalStateException("登录成功但没拿到 cookie，这个站点可能不支持"))
+            }
+            return Result.success(cookies)
+        }
+
         // ---------------------------------------------------------- 变量替换
 
         private fun render(template: String, scope: Scope): String {
@@ -330,8 +382,8 @@ object PluginEngine {
                     else -> Unit
                 }
             }
-            for (i in match.groups.size downTo 1) {
-                out = out.replace("$$i", match.groups[i - 1])
+            for (i in groups.size downTo 1) {
+                out = out.replace("$$i", groups[i - 1])
             }
             config.forEach { (k, v) -> out = out.replace("{$k}", v) }
             return out
@@ -350,14 +402,35 @@ object PluginEngine {
     private data class Response(val body: String, val url: String)
 
     /** 一次解析的会话：cookie jar + 最后访问的地址（当默认 Referer）。 */
-    private class Session {
+    private class Session(seed: Map<String, Map<String, String>> = emptyMap()) {
         private val jar = mutableMapOf<String, MutableMap<String, String>>()
         var referer: String? = null
 
-        fun cookieHeader(host: String): String? =
-            jar[host]?.takeIf { it.isNotEmpty() }
+        init {
+            seed.forEach { (domain, bag) ->
+                if (bag.isNotEmpty()) jar.getOrPut(domain) { mutableMapOf() }.putAll(bag)
+            }
+        }
+
+        /**
+         * 按域取 cookie。**后缀匹配**：`passport.123pan.com` 存的 cookie，
+         * 请求 `www.123pan.com` 时也要带上——网盘的登录域和接口域经常不是同一个。
+         */
+        fun cookieHeader(host: String): String? {
+            val hosts = jar.keys
+                .filter { host == it || host.endsWith(".$it") }
+                .sortedBy { it.length } // 域短的先写，子域的覆盖同名的
+            if (hosts.isEmpty()) return null
+            val merged = LinkedHashMap<String, String>()
+            hosts.forEach { domain -> jar[domain]?.forEach { (k, v) -> merged[k] = v } }
+            return merged.takeIf { it.isNotEmpty() }
                 ?.entries
                 ?.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+
+        /** 导出成可落盘的形式。 */
+        fun snapshot(): Map<String, Map<String, String>> =
+            jar.mapValues { (_, bag) -> bag.toMap() }.filterValues { it.isNotEmpty() }
 
         /** 下载这条直链时需要随身带的会话头。 */
         fun headersFor(url: String): Map<String, String> = buildMap {
@@ -373,7 +446,17 @@ object PluginEngine {
             val name = first.substring(0, eq).trim()
             val value = first.substring(eq + 1).trim()
             if (name.isEmpty()) return
-            val bag = jar.getOrPut(host) { mutableMapOf() }
+            // Domain= 说了算：网盘常把登录 cookie 挂在父域上，只按 host 存就串不过去
+            val domain = rawCookie.split(';')
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("domain=", true) }
+                ?.substringAfter('=')
+                ?.trim()
+                ?.trimStart('.')
+                ?.lowercase()
+                ?.takeIf { it.isNotEmpty() }
+                ?: host
+            val bag = jar.getOrPut(domain) { mutableMapOf() }
             val expired = value.isEmpty() || rawCookie.contains("Max-Age=0", true)
             if (expired) bag.remove(name) else bag[name] = value
         }

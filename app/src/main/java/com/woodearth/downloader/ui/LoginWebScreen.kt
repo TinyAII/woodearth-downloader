@@ -1,0 +1,220 @@
+package com.woodearth.downloader.ui
+
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.woodearth.downloader.core.plugin.Plugin
+
+/**
+ * 网页登录：把网盘的登录页原样嵌进来，用户扫码 / 输账号密码 / 过验证码都在这上面走。
+ *
+ * 点「完成」时从 WebView 的 cookie 桶里把 [Plugin.Login.domains] 这些域的 cookie 收走。
+ * 不做「自动检测登录成功」——各站判定方式千奇百怪，让用户看一眼页面自己决定更可靠。
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun LoginWebScreen(
+    pluginName: String,
+    login: Plugin.Login,
+    onDone: (Map<String, Map<String, String>>) -> Unit,
+    onBack: () -> Unit,
+) {
+    var progress by remember { mutableIntStateOf(0) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+
+    BackHandler { onBack() }
+
+    fun harvest() {
+        val cookies = harvestCookies(login)
+        if (cookies.isEmpty()) {
+            hint = "还没拿到登录态：页面上没登录成功？"
+        } else {
+            onDone(cookies)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✕", fontSize = 16.sp, color = TextSub)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "登录 · $pluginName",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = webView?.url ?: login.url,
+                    fontSize = 10.sp,
+                    color = TextSub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Accent)
+                    .clickable { harvest() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "完成",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White
+                )
+            }
+        }
+
+        if (progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = Accent,
+                trackColor = Color.Transparent,
+                drawStopIndicator = {}
+            )
+        }
+
+        Text(
+            text = hint ?: "在下面完成登录（扫码或账号密码都行），成功后点右上角「完成」",
+            fontSize = 11.sp,
+            color = if (hint != null) Danger else TextSub,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (hint != null) Danger.copy(alpha = 0.08f) else Accent.copy(alpha = 0.06f))
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            textAlign = TextAlign.Start
+        )
+
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.White),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadsImagesAutomatically = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.setSupportZoom(true)
+                    settings.userAgentString = settings.userAgentString
+                        ?.replace("; wv", "")
+                        ?.replace(" Version/4.0", "")
+
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            progress = 0
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            progress = 100
+                            // 让 cookie 尽快落盘，点「完成」时读得到
+                            runCatching { CookieManager.getInstance().flush() }
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            progress = newProgress
+                        }
+                    }
+                    webView = this
+                    loadUrl(login.url)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * 从 WebView 的 cookie 桶里收 cookie。
+ *
+ * 归属规则：谁的后缀最长算谁的（`passport.123pan.com` 的 cookie 归到 `123pan.com`），
+ * 这样解析阶段按后缀匹配就能把登录域和接口域串起来。
+ */
+private fun harvestCookies(login: Plugin.Login): Map<String, Map<String, String>> {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return emptyMap()
+    val targets = buildList {
+        add(login.url)
+        login.domains.forEach { add("https://$it/") }
+    }
+    val out = mutableMapOf<String, MutableMap<String, String>>()
+    for (target in targets) {
+        val raw = runCatching { cm.getCookie(target) }.getOrNull()
+        if (raw.isNullOrBlank()) continue
+        val host = runCatching { java.net.URL(target).host }.getOrNull() ?: continue
+        val domain = login.domains
+            .filter { host == it || host.endsWith(".$it") }
+            .maxByOrNull { it.length }
+            ?: host
+        raw.split(";").forEach { part ->
+            val pair = part.trim()
+            val eq = pair.indexOf('=')
+            if (eq <= 0) return@forEach
+            val k = pair.substring(0, eq).trim()
+            val v = pair.substring(eq + 1).trim()
+            if (k.isEmpty() || v.isEmpty()) return@forEach
+            out.getOrPut(domain) { mutableMapOf() }[k] = v
+        }
+    }
+    return out.mapValues { (_, bag) -> bag.toMap() }.filterValues { it.isNotEmpty() }
+}
