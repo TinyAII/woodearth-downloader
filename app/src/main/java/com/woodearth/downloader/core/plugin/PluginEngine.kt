@@ -2,29 +2,66 @@ package com.woodearth.downloader.core.plugin
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 
 /**
  * 插件执行器：把「原始链接」按插件规则一步步解析成「真实下载地址」。
  *
- * 变量约定（所有步骤的 url / headers / body 里都能用）：
- *  - `$url`  用户输入的原始链接
+ * v2 的四个新能力（老插件不用改，行为不变）：
+ *  - **会话**：一次解析 = 一个 [Session]，cookie 和 Referer 自动跨步骤传递，
+ *    规则里不用手写 Cookie 头；
+ *  - **变量**：`save` 把某步结果存起来，后面用 `$名字` / `$名字.字段` 引用；
+ *  - **数组**：`extract.all` 一次取出全部匹配，`fields` 映射成记录；
+ *  - **扇出**：`loop` 对数组逐项跑子步骤，一个分享页产出多条直链。
+ *
+ * 变量约定（url / headers / body / name 里都能用）：
+ *  - `$url`   用户输入的原始链接
  *  - `$1..$n` 插件 match 正则的分组
- *  - `$prev` 上一步提取出来的结果
+ *  - `$prev`  上一步的结果
+ *  - `$名字`  某一步 `save` 存下来的值；记录型变量还能 `$名字.字段`
  */
 object PluginEngine {
 
     private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
     private const val TIMEOUT_MS = 15_000
+    private const val MAX_REDIRECT = 5
+    /** 一次解析最多发多少个请求，防止写错规则把站点打爆。 */
+    private const val MAX_REQUESTS = 80
+    /** 一次扇出最多展开多少个文件。 */
+    private const val MAX_LOOP_ITEMS = 60
+
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/120.0 Mobile Safari/537.36"
 
     data class Match(val plugin: Plugin, val groups: List<String>)
 
+    /**
+     * 一条解析结果。
+     *
+     * [headers] 是**下载时要用到的会话头**（Cookie / Referer）——不少网盘的直链离开
+     * 登录会话就是 403，光给地址下不下来，所以把会话头一起带出去。
+     */
+    data class ResolvedFile(
+        val name: String,
+        val url: String,
+        val size: Long? = null,
+        val headers: Map<String, String> = emptyMap(),
+    )
+
     /** 找到第一个启用的、匹配该链接的插件。 */
     fun match(plugins: List<Plugin>, url: String): Match? {
-        for (plugin in plugins.filter { it.enabled }) {
+        for (plugin in plugins) {
+            // 网页型插件不参与「链接 → 直链」的解析，它只是工作台里的一个入口；
+            // 而且它的 match 往往是空串，Regex("") 能匹配一切，会挡住后面所有规则插件。
+            if (!plugin.enabled || plugin.type != Plugin.Type.RULE) continue
+            if (plugin.match.isBlank()) continue
             val regex = runCatching { Regex(plugin.match) }.getOrNull() ?: continue
             val m = regex.find(url) ?: continue
             val groups = if (m.groupValues.size > 1) {
@@ -37,127 +74,417 @@ object PluginEngine {
         return null
     }
 
-    /**
-     * 依次执行所有步骤，返回最终地址。任何一步失败返回 null——
-     * 调用方据此回退到「把原始链接直接交给引擎」。
-     * [config] 是插件配置值，用来替换步骤里的 `{key}` 占位符。
-     */
+    /** 老接口：只要第一条地址。 */
     suspend fun resolve(
         match: Match,
         originalUrl: String,
         config: Map<String, String> = emptyMap(),
-    ): String? = withContext(Dispatchers.IO) {
-        var prev = originalUrl
-        for (step in match.plugin.steps) {
-            val target = applyConfig(
-                substitute(step.url, match.groups, originalUrl, prev),
-                config
-            )
-            if (target.isBlank()) return@withContext null
-            val headers = step.headers.mapValues { (_, v) ->
-                substitute(v, match.groups, originalUrl, prev)
+    ): String? = resolveAll(match, originalUrl, config).firstOrNull()?.url
+
+    /**
+     * 跑完整条规则。任何一步失败返回空列表——
+     * 调用方据此回退到「把原始链接直接交给引擎」。
+     */
+    suspend fun resolveAll(
+        match: Match,
+        originalUrl: String,
+        config: Map<String, String> = emptyMap(),
+    ): List<ResolvedFile> = withContext(Dispatchers.IO) {
+        val run = Run(match, originalUrl, config)
+        runCatching { run.execute() }.getOrDefault(emptyList())
+    }
+
+    // ---------------------------------------------------------------- 执行
+
+    private class Run(
+        private val match: Match,
+        private val originalUrl: String,
+        private val config: Map<String, String>,
+    ) {
+        private val session = Session()
+        private val results = mutableListOf<ResolvedFile>()
+        private var requests = 0
+
+        fun execute(): List<ResolvedFile> {
+            val scope = Scope(null)
+            scope.put("url", originalUrl)
+            var last = ""
+            val ok = walk(match.plugin.steps, scope) { value -> last = value }
+            if (!ok) return emptyList()
+            // 没有扇出：最后一个标量结果就是唯一地址
+            if (results.isEmpty()) {
+                if (!last.startsWith("http", true)) return emptyList()
+                results += ResolvedFile(guessName(last), last, null, session.headersFor(last))
             }
-            val body = step.body?.let { substitute(it, match.groups, originalUrl, prev) }
-
-            val response = runCatching {
-                request(target, step.method, headers, body)
-            }.getOrNull() ?: return@withContext null
-
-            prev = extract(response, step.extract) ?: return@withContext null
-        }
-        prev.takeIf { it.startsWith("http", true) }
-    }
-
-    private fun substitute(template: String, groups: List<String>, url: String, prev: String): String {
-        var out = template.replace("\$url", url).replace("\$prev", prev)
-        // 从大到小替换，避免 $1 吃掉 $10 的前缀
-        for (i in groups.size downTo 1) {
-            out = out.replace("$$i", groups[i - 1])
-        }
-        return out
-    }
-
-    /** 把 `{key}` 换成插件配置值。 */
-    private fun applyConfig(template: String, config: Map<String, String>): String {
-        if (config.isEmpty()) return template
-        var out = template
-        config.forEach { (k, v) -> out = out.replace("{$k}", v) }
-        return out
-    }
-
-    private fun request(
-        target: String,
-        method: String,
-        headers: Map<String, String>,
-        body: String?,
-    ): String {
-        val conn = URL(target).openConnection() as HttpURLConnection
-        conn.requestMethod = method
-        conn.connectTimeout = TIMEOUT_MS
-        conn.readTimeout = TIMEOUT_MS
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty(
-            "User-Agent",
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-        )
-        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-        if (!body.isNullOrEmpty()) {
-            conn.doOutput = true
-            conn.outputStream.use { it.write(body.toByteArray()) }
+            return results
         }
 
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP $code")
-            val stream = conn.inputStream
-            val text = stream.use { input ->
-                val buf = ByteArray(8192)
-                val sb = StringBuilder()
-                var total = 0
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_RESPONSE_BYTES) throw IOException("响应过大")
-                    sb.append(String(buf, 0, n, Charsets.UTF_8))
+        /** 顺序执行一串步骤；[onValue] 收到每个标量结果（顶层用来记 last）。 */
+        private fun walk(
+            steps: List<Plugin.Step>,
+            scope: Scope,
+            onValue: (String) -> Unit,
+        ): Boolean {
+            for (step in steps) {
+                if (step.loop != null) {
+                    if (!execLoop(step, scope)) return false
+                    continue
                 }
-                sb.toString()
+                when (val out = execRequest(step, scope)) {
+                    is StepOut.Failed -> return false
+                    is StepOut.Value -> {
+                        step.save?.let { scope.put(it, out.text) }
+                        scope.put("prev", out.text)
+                        onValue(out.text)
+                    }
+
+                    StepOut.Stored -> Unit
+                }
             }
-            return text
-        } finally {
-            conn.disconnect()
+            return true
+        }
+
+        /** 对一个数组变量逐项跑子步骤，每项产出一条直链。 */
+        private fun execLoop(step: Plugin.Step, scope: Scope): Boolean {
+            val loop = step.loop ?: return false
+            val items = scope.records(loop.over)
+            if (items == null) return false
+            if (items.isEmpty()) return false
+            for (item in items.take(MAX_LOOP_ITEMS)) {
+                val child = Scope(scope)
+                child.put(loop.asName, item)
+                var last: String? = null
+                var failed = false
+                for (sub in loop.steps) {
+                    // 不支持嵌套扇出：规则写错时宁可失败，也不要组合爆炸
+                    if (sub.loop != null) {
+                        failed = true
+                        break
+                    }
+                    when (val out = execRequest(sub, child)) {
+                        is StepOut.Failed -> failed = true
+                        is StepOut.Value -> {
+                            last = out.text
+                            sub.save?.let { child.put(it, out.text) }
+                            child.put("prev", out.text)
+                        }
+
+                        StepOut.Stored -> Unit
+                    }
+                    if (failed) break
+                }
+                val url = last ?: continue
+                if (!url.startsWith("http", true)) continue
+                val name = render(step.name ?: "", child).ifBlank { guessName(url) }
+                results += ResolvedFile(
+                    name = name,
+                    url = url,
+                    size = item["size"]?.trim()?.toLongOrNull(),
+                    headers = session.headersFor(url),
+                )
+            }
+            return true
+        }
+
+        private fun execRequest(step: Plugin.Step, scope: Scope): StepOut {
+            val url = render(step.url, scope)
+            if (url.isBlank()) return StepOut.Failed
+            val headers = step.headers.mapValues { (_, v) -> render(v, scope) }
+            val body = step.body?.let { render(it, scope) }
+            val resp = request(url, step.method, headers, body)
+            if (resp == null) return StepOut.Failed
+
+            val extract = step.extract ?: return StepOut.Value(resp.body.trim())
+            if (extract.all || extract.fields.isNotEmpty()) {
+                val records = extractRecords(resp.body, extract)
+                if (records.isEmpty()) return StepOut.Failed
+                scope.put(step.save?.takeIf { it.isNotBlank() } ?: "list", records)
+                return StepOut.Stored
+            }
+            val one = extractOne(resp.body, extract)
+            if (one == null) return StepOut.Failed
+            return StepOut.Value(one)
+        }
+
+        // ------------------------------------------------------- 请求 / 会话
+
+        private fun request(
+            url: String,
+            method: String,
+            headers: Map<String, String>,
+            body: String?,
+        ): Response? {
+            var target = url
+            var verb = method.uppercase()
+            var payload = body
+            if (!payload.isNullOrEmpty() && verb == "GET") verb = "POST"
+
+            for (hop in 0..MAX_REDIRECT) {
+                if (++requests > MAX_REQUESTS) return null
+                val u = runCatching { URL(target) }.getOrNull() ?: return null
+                val conn = runCatching { u.openConnection() as HttpURLConnection }.getOrNull()
+                    ?: return null
+                conn.requestMethod = verb
+                // 自己跟跳转：只有这样才收得到每一跳的 Set-Cookie
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = TIMEOUT_MS
+                conn.readTimeout = TIMEOUT_MS
+                conn.setRequestProperty("User-Agent", UA)
+                conn.setRequestProperty("Accept", "*/*")
+                if (!hasHeader(headers, "Referer")) {
+                    session.referer?.let { conn.setRequestProperty("Referer", it) }
+                }
+                if (!hasHeader(headers, "Cookie")) {
+                    session.cookieHeader(u.host)?.let { conn.setRequestProperty("Cookie", it) }
+                }
+                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                if (!payload.isNullOrEmpty()) {
+                    conn.doOutput = true
+                    if (!hasHeader(headers, "Content-Type")) {
+                        conn.setRequestProperty(
+                            "Content-Type",
+                            "application/x-www-form-urlencoded; charset=UTF-8"
+                        )
+                    }
+                    val wrote = runCatching {
+                        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    }.isSuccess
+                    if (!wrote) {
+                        conn.disconnect()
+                        return null
+                    }
+                }
+
+                val code = runCatching { conn.responseCode }.getOrNull()
+                if (code == null) {
+                    conn.disconnect()
+                    return null
+                }
+                // 每一跳的 Set-Cookie 都收进会话
+                conn.headerFields.forEach { (name, values) ->
+                    if (name != null && name.equals("Set-Cookie", true)) {
+                        values.forEach { session.store(u.host, it) }
+                    }
+                }
+
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank() || hop == MAX_REDIRECT) return null
+                    target = runCatching { URL(u, location).toString() }.getOrNull() ?: return null
+                    // 303 一律转 GET；301/302 只对 POST 转 GET
+                    if (code == 303 || ((code == 301 || code == 302) && verb == "POST")) {
+                        verb = "GET"
+                        payload = null
+                    }
+                    session.referer = u.toString()
+                    continue
+                }
+
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    return null
+                }
+                val text = runCatching { conn.inputStream.use { readLimited(it) } }.getOrNull()
+                conn.disconnect()
+                if (text == null) return null
+                session.referer = target
+                return Response(text, target)
+            }
+            return null
+        }
+
+        private fun readLimited(input: InputStream): String {
+            val buf = ByteArray(8192)
+            val sb = StringBuilder()
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_RESPONSE_BYTES) throw IOException("响应过大")
+                sb.append(String(buf, 0, n, Charsets.UTF_8))
+            }
+            return sb.toString()
+        }
+
+        private fun hasHeader(headers: Map<String, String>, name: String): Boolean =
+            headers.keys.any { it.equals(name, true) }
+
+        // ---------------------------------------------------------- 变量替换
+
+        private fun render(template: String, scope: Scope): String {
+            if (template.isEmpty()) return template
+            var out = template
+            // 名字长的先替换，避免 $a 把 $abc 的前缀吃掉
+            val names = scope.keys()
+                .filter { it.isNotBlank() && !it[0].isDigit() }
+                .sortedByDescending { it.length }
+            for (name in names) {
+                when (val value = scope.get(name)) {
+                    is Map<*, *> -> value.forEach { (k, v) ->
+                        out = out.replace("\$$name.$k", v?.toString().orEmpty())
+                    }
+
+                    is String -> out = out.replace("\$$name", value)
+                    else -> Unit
+                }
+            }
+            for (i in match.groups.size downTo 1) {
+                out = out.replace("$$i", match.groups[i - 1])
+            }
+            config.forEach { (k, v) -> out = out.replace("{$k}", v) }
+            return out
         }
     }
 
-    private fun extract(response: String, rule: Plugin.Extract): String? = when (rule.kind) {
+    private sealed interface StepOut {
+        data class Value(val text: String) : StepOut
+
+        /** 这一步取的是数组，已经存进变量表，没有标量结果。 */
+        data object Stored : StepOut
+
+        data object Failed : StepOut
+    }
+
+    private data class Response(val body: String, val url: String)
+
+    /** 一次解析的会话：cookie jar + 最后访问的地址（当默认 Referer）。 */
+    private class Session {
+        private val jar = mutableMapOf<String, MutableMap<String, String>>()
+        var referer: String? = null
+
+        fun cookieHeader(host: String): String? =
+            jar[host]?.takeIf { it.isNotEmpty() }
+                ?.entries
+                ?.joinToString("; ") { "${it.key}=${it.value}" }
+
+        /** 下载这条直链时需要随身带的会话头。 */
+        fun headersFor(url: String): Map<String, String> = buildMap {
+            val host = runCatching { URL(url).host }.getOrNull()
+            if (host != null) cookieHeader(host)?.let { put("Cookie", it) }
+            referer?.let { put("Referer", it) }
+        }
+
+        fun store(host: String, rawCookie: String) {
+            val first = rawCookie.substringBefore(';')
+            val eq = first.indexOf('=')
+            if (eq <= 0) return
+            val name = first.substring(0, eq).trim()
+            val value = first.substring(eq + 1).trim()
+            if (name.isEmpty()) return
+            val bag = jar.getOrPut(host) { mutableMapOf() }
+            val expired = value.isEmpty() || rawCookie.contains("Max-Age=0", true)
+            if (expired) bag.remove(name) else bag[name] = value
+        }
+    }
+
+    /** 变量作用域：循环每项开一个子作用域，读不到就往上找。 */
+    private class Scope(private val parent: Scope?) {
+        private val values = mutableMapOf<String, Any>()
+
+        fun put(key: String, value: Any) {
+            values[key] = value
+        }
+
+        fun get(key: String): Any? = values[key] ?: parent?.get(key)
+
+        fun keys(): Set<String> = values.keys + (parent?.keys() ?: emptySet())
+
+        @Suppress("UNCHECKED_CAST")
+        fun records(key: String): List<Map<String, String>>? =
+            get(key) as? List<Map<String, String>>
+    }
+
+    // ------------------------------------------------------------ 取值
+
+    private fun extractOne(response: String, rule: Plugin.Extract): String? = when (rule.kind) {
         Plugin.Extract.Kind.TEXT -> response.trim().takeIf { it.isNotEmpty() }
         Plugin.Extract.Kind.REGEX -> {
             val regex = runCatching { Regex(rule.pattern) }.getOrNull() ?: return null
             val m = regex.find(response) ?: return null
-            (if (m.groupValues.size > 1) m.groupValues[1] else m.value).trim().takeIf { it.isNotEmpty() }
+            (if (m.groupValues.size > 1) m.groupValues[1] else m.value)
+                .trim().takeIf { it.isNotEmpty() }
         }
-        Plugin.Extract.Kind.JSON -> jsonPath(response, rule.pattern)
+
+        Plugin.Extract.Kind.JSON -> jsonNodes(response, rule.pattern).firstOrNull()?.let(::scalarOf)
     }
 
-    /** 极简 JSON 路径：`data.videos.0.url`，数字段按数组下标取。 */
-    private fun jsonPath(json: String, path: String): String? {
-        if (path.isBlank()) return null
-        var node: Any = runCatching { JSONObject(json) }.getOrNull() ?: return null
-        for (seg in path.split('.')) {
-            node = when (val cur = node) {
-                is JSONObject -> cur.opt(seg) ?: return null
-                is org.json.JSONArray -> {
-                    val idx = seg.toIntOrNull() ?: return null
-                    if (idx < 0 || idx >= cur.length()) return null
-                    cur.opt(idx) ?: return null
-                }
-                else -> return null
+    private fun extractRecords(
+        response: String,
+        rule: Plugin.Extract,
+    ): List<Map<String, String>> = when (rule.kind) {
+        Plugin.Extract.Kind.TEXT ->
+            listOf(mapOf("value" to response.trim())).filter { it["value"]!!.isNotEmpty() }
+
+        Plugin.Extract.Kind.REGEX -> {
+            val regex = runCatching { Regex(rule.pattern) }.getOrNull() ?: return emptyList()
+            regex.findAll(response).mapNotNull { m ->
+                val v = (if (m.groupValues.size > 1) m.groupValues[1] else m.value).trim()
+                v.takeIf { it.isNotEmpty() }?.let { mapOf("value" to it) }
+            }.toList()
+        }
+
+        Plugin.Extract.Kind.JSON -> jsonNodes(response, rule.pattern).mapNotNull { node ->
+            if (rule.fields.isNotEmpty()) {
+                val obj = (node as? JSONObject) ?: return@mapNotNull null
+                val record = rule.fields.mapValues { (_, sub) -> fieldOf(obj, sub).orEmpty() }
+                record.takeIf { values -> values.values.any { it.isNotBlank() } }
+            } else {
+                scalarOf(node)?.let { mapOf("value" to it) }
             }
         }
-        return when (node) {
-            is String -> node.trim().takeIf { it.isNotEmpty() }
-            is Number, is Boolean -> node.toString()
-            else -> null
+    }
+
+    /** 极简 JSON 路径：`data.list[*].url`、`data.list.*.url`、`a.b.0.c` 都认。 */
+    private fun jsonNodes(json: String, path: String): List<Any> {
+        val root = runCatching { JSONObject(json) }.getOrNull()
+            ?: runCatching { JSONArray(json) }.getOrNull()
+            ?: return emptyList()
+        return walk(root, segments(path))
+    }
+
+    private fun fieldOf(obj: JSONObject, sub: String): String? =
+        walk(obj, segments(sub)).firstOrNull()?.let(::scalarOf)
+
+    private fun segments(path: String): List<String> =
+        path.replace("[*]", ".*")
+            .replace(Regex("\\[(\\d+)]"), ".$1")
+            .split('.')
+            .filter { it.isNotEmpty() }
+
+    private fun walk(root: Any?, path: List<String>): List<Any> {
+        var nodes: List<Any?> = listOf(root)
+        for (seg in path) {
+            val next = mutableListOf<Any?>()
+            for (node in nodes) {
+                when {
+                    seg == "*" -> when (node) {
+                        is JSONObject -> node.keys().forEach { next += node.opt(it) }
+                        is JSONArray -> for (i in 0 until node.length()) next += node.opt(i)
+                    }
+
+                    node is JSONObject -> next += node.opt(seg)
+                    node is JSONArray -> seg.toIntOrNull()?.let {
+                        if (it in 0 until node.length()) next += node.opt(it)
+                    }
+                }
+            }
+            nodes = next
         }
+        return nodes.filterNotNull()
+    }
+
+    private fun scalarOf(node: Any?): String? = when (node) {
+        is String -> node.trim().takeIf { it.isNotEmpty() }
+        is Number, is Boolean -> node.toString()
+        else -> null
+    }
+
+    /** 从直链里猜个文件名，猜不出来就返回空串（交给引擎按 URL 命名）。 */
+    private fun guessName(url: String): String {
+        val path = runCatching { URL(url).path }.getOrNull().orEmpty()
+        val raw = path.substringAfterLast('/', "")
+        return runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
     }
 }

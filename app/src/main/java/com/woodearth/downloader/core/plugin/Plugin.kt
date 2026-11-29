@@ -1,5 +1,6 @@
 package com.woodearth.downloader.core.plugin
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -9,6 +10,14 @@ import org.json.JSONObject
  *  - 不需要 JS 引擎，不碰 NDK；
  *  - 插件写坏了最多是不生效，不会把 App 搞崩；
  *  - 规则是脚本的子集，以后要加脚本能力不会推翻这套结构。
+ *
+ * v2 加了四样东西（老插件一个字段都不用改，行为完全不变）：
+ *  - [Step.save] 把某一步的结果存进变量表，后面用 `$名字` 引用；
+ *  - [Extract.all] 一次取出**全部**匹配（网盘分享页里的一串文件）；
+ *  - [Extract.fields] 把每个元素映射成带名字的记录（`$f.name` / `$f.id`）；
+ *  - [Step.loop] 对一个数组变量逐项跑一组子步骤 —— 每个文件一条直链。
+ *
+ * cookie 和 Referer 不写进规则：引擎按「一次解析 = 一个会话」自动串起来。
  */
 data class Plugin(
     val id: String,
@@ -44,30 +53,51 @@ data class Plugin(
 
         data class Option(val value: String, val label: String)
     }
+
     /**
      * 一步请求：发一个 HTTP 请求，从响应里提取一段文本。
-     * 最后一步提取出来的值就是最终下载地址。
      */
     data class Step(
-        /** 请求地址，支持 `$1`（match 的分组）、`$url`（原始链接）、`$prev`（上一步结果）。 */
-        val url: String,
+        /** 请求地址，支持 `$url`（原始链接）、`$1..$n`（match 分组）、`$名字`（save 存的变量）。 */
+        val url: String = "",
         val method: String = "GET",
         /** 额外请求头，值同样支持变量替换。 */
         val headers: Map<String, String> = emptyMap(),
         val body: String? = null,
-        /** 从响应里怎么取值。 */
-        val extract: Extract,
-    )
+        /** 从响应里怎么取值。扇出循环里的中间步可以不给。 */
+        val extract: Extract? = null,
+        /** 把这一步的结果存到变量表里，名字不带 `$`。 */
+        val save: String? = null,
+        /** 扇出：对一个数组变量逐项跑 [Loop.steps]。有它时 [url] 忽略。 */
+        val loop: Loop? = null,
+        /** 扇出时每条结果的文件名模板，例如 `$f.name`。留空就从地址里猜。 */
+        val name: String? = null,
+    ) {
+        /**
+         * 对一个数组变量的每一项，跑一遍子步骤，产出一条下载地址。
+         * [asName] 是循环变量名，子步骤里用 `$asName.字段` 引用当前项。
+         */
+        data class Loop(
+            val over: String,
+            val asName: String = "item",
+            val steps: List<Step> = emptyList(),
+        )
+    }
 
     /**
      * 提取规则。
-     * - [Kind.JSON]：[pattern] 是 `a.b.c` 形式的路径，逐级取字段。
+     * - [Kind.JSON]：[pattern] 是 `a.b.c` 形式的路径，逐级取字段；`[*]` / `*` 表示“这一层全部”。
      * - [Kind.REGEX]：[pattern] 是正则，取 group(1)（没有分组则取整个匹配）。
      * - [Kind.TEXT]：整个响应体（去空白）就是结果。
+     *
+     * [all] 打开后返回全部匹配；[fields] 非空时把每个元素映射成
+     * 「输出名 → 子路径」的记录，供 [Step.loop] 用。
      */
     data class Extract(
         val kind: Kind,
         val pattern: String = "",
+        val all: Boolean = false,
+        val fields: Map<String, String> = emptyMap(),
     ) {
         enum class Kind { JSON, REGEX, TEXT }
     }
@@ -88,27 +118,8 @@ data class Plugin(
             val stepsArr = o.optJSONArray("steps")
             if (type == Type.RULE && (stepsArr == null || stepsArr.length() == 0)) return null
 
-            val steps = if (stepsArr == null) emptyList() else (0 until stepsArr.length()).map { i ->
-                val s = stepsArr.getJSONObject(i)
-                val ex = s.optJSONObject("extract")
-                Step(
-                    url = s.getString("url"),
-                    method = s.optString("method", "GET").uppercase(),
-                    headers = s.optJSONObject("headers")?.let { h ->
-                        h.keys().asSequence().associateWith { k -> h.getString(k) }
-                    } ?: emptyMap(),
-                    body = s.optString("body").takeIf { it.isNotBlank() },
-                    extract = Extract(
-                        kind = runCatching {
-                            Extract.Kind.valueOf(
-                                (ex?.optString("from") ?: "text").uppercase()
-                            )
-                        }.getOrDefault(Extract.Kind.TEXT),
-                        pattern = ex?.optString("path")
-                            ?: ex?.optString("pattern")
-                            ?: "",
-                    ),
-                )
+            val steps = if (stepsArr == null) emptyList() else (0 until stepsArr.length()).mapNotNull { i ->
+                stepsArr.optJSONObject(i)?.let { parseStep(it) }
             }
 
             val config = o.optJSONArray("config")?.let { arr ->
@@ -158,6 +169,52 @@ data class Plugin(
             )
         }.getOrNull()
 
+        private fun parseStep(s: JSONObject): Step? {
+            val extractObj = s.optJSONObject("extract")
+            val extract = extractObj?.let { e ->
+                Extract(
+                    kind = runCatching {
+                        Extract.Kind.valueOf((e.optString("from") ?: "text").uppercase())
+                    }.getOrDefault(Extract.Kind.TEXT),
+                    pattern = e.optString("path").ifBlank { e.optString("pattern") },
+                    all = e.optBoolean("all", false),
+                    fields = (e.optJSONObject("fields") ?: e.optJSONObject("item"))?.let { f ->
+                        f.keys().asSequence().associateWith { k -> f.optString(k) }
+                    } ?: emptyMap(),
+                )
+            }
+            val loopObj = s.optJSONObject("loop")
+            // 子步骤两种写法都认：写在 loop 里面，或和 loop 平级（文档里举的是后者）
+            val subSteps = loopObj?.optJSONArray("steps") ?: s.optJSONArray("steps")
+            val loop = loopObj?.let { l ->
+                Step.Loop(
+                    over = l.optString("over").trim().removePrefix("\$"),
+                    asName = l.optString("as", "item").trim().removePrefix("\$").ifBlank { "item" },
+                    steps = subSteps?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            arr.optJSONObject(i)?.let { parseStep(it) }
+                        }
+                    } ?: emptyList(),
+                )
+            }
+            val url = s.optString("url")
+            // 一步要么发请求，要么是一个循环，不能什么都没有
+            if (url.isBlank() && loop == null) return null
+            if (loop != null && (loop.over.isBlank() || loop.steps.isEmpty())) return null
+            return Step(
+                url = url,
+                method = s.optString("method", "GET").uppercase(),
+                headers = s.optJSONObject("headers")?.let { h ->
+                    h.keys().asSequence().associateWith { k -> h.getString(k) }
+                } ?: emptyMap(),
+                body = s.optString("body").takeIf { it.isNotBlank() },
+                extract = extract,
+                save = s.optString("save").trim().removePrefix("\$").takeIf { it.isNotBlank() },
+                loop = loop,
+                name = s.optString("name").takeIf { it.isNotBlank() },
+            )
+        }
+
         fun toJson(p: Plugin): JSONObject = JSONObject().apply {
             put("id", p.id)
             put("name", p.name)
@@ -169,68 +226,56 @@ data class Plugin(
             if (!p.webUrl.isNullOrBlank()) {
                 put("web", JSONObject().put("url", p.webUrl))
             }
-            put(
-                "steps",
-                org.json.JSONArray().apply {
-                    p.steps.forEach { s ->
-                        put(
-                            JSONObject().apply {
-                                put("url", s.url)
-                                put("method", s.method)
-                                if (s.headers.isNotEmpty()) {
-                                    put("headers", JSONObject(s.headers as Map<*, *>))
-                                }
-                                s.body?.let { put("body", it) }
-                                put(
-                                    "extract",
-                                    JSONObject().apply {
-                                        put("from", s.extract.kind.name.lowercase())
-                                        put(
-                                            if (s.extract.kind == Extract.Kind.JSON) "path" else "pattern",
-                                            s.extract.pattern
-                                        )
-                                    }
-                                )
-                            }
-                        )
-                    }
-                }
-            )
+            put("steps", JSONArray().apply { p.steps.forEach { put(stepJson(it)) } })
             // config 必须一并写出：落盘和「导出插件」都走这个方法，
             // 漏掉它会让插件的配置项定义在保存后丢失（详情页变空）。
             if (p.config.isNotEmpty()) {
-                put(
-                    "config",
-                    org.json.JSONArray().apply {
-                        p.config.forEach { c ->
-                            put(
-                                JSONObject().apply {
-                                    put("key", c.key)
-                                    put("label", c.label)
-                                    put("type", c.type.name.lowercase())
-                                    if (c.options.isNotEmpty()) {
-                                        put(
-                                            "options",
-                                            org.json.JSONArray().apply {
-                                                c.options.forEach { o ->
-                                                    put(
-                                                        JSONObject().apply {
-                                                            put("value", o.value)
-                                                            put("label", o.label)
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        )
-                                    }
-                                    if (c.default.isNotBlank()) put("default", c.default)
-                                    if (c.desc.isNotBlank()) put("desc", c.desc)
-                                }
-                            )
-                        }
-                    }
-                )
+                put("config", JSONArray().apply { p.config.forEach { put(configJson(it)) } })
             }
+        }
+
+        private fun stepJson(s: Step): JSONObject = JSONObject().apply {
+            if (s.url.isNotBlank()) put("url", s.url)
+            put("method", s.method)
+            if (s.headers.isNotEmpty()) put("headers", JSONObject(s.headers as Map<*, *>))
+            s.body?.let { put("body", it) }
+            s.save?.let { put("save", it) }
+            s.name?.let { put("name", it) }
+            s.extract?.let { e ->
+                put("extract", JSONObject().apply {
+                    put("from", e.kind.name.lowercase())
+                    put(if (e.kind == Extract.Kind.JSON) "path" else "pattern", e.pattern)
+                    if (e.all) put("all", true)
+                    if (e.fields.isNotEmpty()) {
+                        put("fields", JSONObject(e.fields as Map<*, *>))
+                    }
+                })
+            }
+            s.loop?.let { l ->
+                put("loop", JSONObject().apply {
+                    put("over", l.over)
+                    put("as", l.asName)
+                })
+                put("steps", JSONArray().apply { l.steps.forEach { put(stepJson(it)) } })
+            }
+        }
+
+        private fun configJson(c: ConfigField): JSONObject = JSONObject().apply {
+            put("key", c.key)
+            put("label", c.label)
+            put("type", c.type.name.lowercase())
+            if (c.options.isNotEmpty()) {
+                put("options", JSONArray().apply {
+                    c.options.forEach { o ->
+                        put(JSONObject().apply {
+                            put("value", o.value)
+                            put("label", o.label)
+                        })
+                    }
+                })
+            }
+            if (c.default.isNotBlank()) put("default", c.default)
+            if (c.desc.isNotBlank()) put("desc", c.desc)
         }
     }
 }

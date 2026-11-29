@@ -323,6 +323,7 @@ private fun SettingLine(
     title: String,
     desc: String? = null,
     value: String,
+    valueColor: Color = Accent,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -344,7 +345,7 @@ private fun SettingLine(
             text = value,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = Accent
+            color = valueColor
         )
     }
 }
@@ -371,6 +372,7 @@ private fun UpdateLine() {
         title = "检查更新",
         desc = "打开 App 时会自动查一次，这里可以手动重查",
         value = text,
+        valueColor = color,
         onClick = {
             if (!checking) scope.launch { UpdateCenter.check(context) }
         }

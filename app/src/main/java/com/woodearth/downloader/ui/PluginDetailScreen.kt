@@ -299,7 +299,7 @@ fun PluginDetailScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = step.method,
+                                text = if (step.loop != null) "循环" else step.method,
                                 fontSize = 10.sp,
                                 color = Accent,
                                 fontWeight = FontWeight.SemiBold,
@@ -307,21 +307,36 @@ fun PluginDetailScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = step.url,
+                                text = step.url.ifBlank {
+                                    "遍历 \$${step.loop?.over.orEmpty()} 里每个文件"
+                                },
                                 fontSize = 11.sp,
                                 color = TextMain,
                                 fontFamily = FontFamily.Monospace,
                                 lineHeight = 17.sp
                             )
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "提取 · ${step.extract.kind.name.lowercase()}" +
-                                    if (step.extract.pattern.isNotBlank()) " · ${step.extract.pattern}" else "",
-                                fontSize = 10.sp,
-                                color = TextSub,
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 15.sp
-                            )
+                            step.extract?.let { rule ->
+                                Text(
+                                    text = "提取 · ${rule.kind.name.lowercase()}" +
+                                        if (rule.pattern.isNotBlank()) " · ${rule.pattern}" else "" +
+                                        if (rule.all) " · 全部" else "",
+                                    fontSize = 10.sp,
+                                    color = TextSub,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                            if (step.save != null) {
+                                Text(
+                                    text = "存入变量 \$${step.save}" +
+                                        if (step.loop != null) " · ${step.loop.steps.size} 个子步骤" else "",
+                                    fontSize = 10.sp,
+                                    color = TextSub,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 15.sp
+                                )
+                            }
                             if (step.headers.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(

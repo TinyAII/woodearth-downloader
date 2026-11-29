@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -43,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -52,6 +56,7 @@ import com.woodearth.downloader.core.EngineConfig
 import com.woodearth.downloader.core.ProxyMode
 import com.woodearth.downloader.core.Settings
 import com.woodearth.downloader.core.TaskOptions
+import com.woodearth.downloader.core.plugin.PluginEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -66,6 +71,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NewTaskSheet(
     onDismiss: () -> Unit,
+    /** 先跑一遍插件拿结果；命中多文件时这里会返回多条。 */
+    onResolve: suspend (String) -> List<PluginEngine.ResolvedFile> = { emptyList() },
     onSubmit: suspend (String, TaskOptions) -> Unit,
 ) {
     val context = LocalContext.current
@@ -89,6 +96,9 @@ fun NewTaskSheet(
     var advanced by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 插件解析出多个文件时，这里非空 —— 界面切成勾选页
+    var picking by remember { mutableStateOf<List<PluginEngine.ResolvedFile>>(emptyList()) }
+    var chosen by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -105,6 +115,19 @@ fun NewTaskSheet(
         treeLabel = Downloads.treeName(context, uri.toString())
     }
 
+    fun optionsFor(fileName: String, session: Map<String, String>): TaskOptions = TaskOptions(
+        fileName = fileName,
+        segments = segments,
+        connections = connections,
+        proxyMode = proxyMode,
+        proxySpec = proxySpec.trim(),
+        // 插件会话里带出来的 Cookie / Referer 用来补空缺；用户手填的优先
+        cookie = cookie.trim().ifBlank { session["Cookie"].orEmpty() },
+        referer = referer.trim().ifBlank { session["Referer"].orEmpty() },
+        extraHeaders = parseHeaders(headerText),
+        saveTreeUri = treeUri
+    )
+
     fun submit() {
         val link = url.trim()
         if (link.isEmpty() || busy) return
@@ -116,21 +139,54 @@ fun NewTaskSheet(
         busy = true
         scope.launch {
             try {
-                onSubmit(
-                    link,
-                    TaskOptions(
-                        fileName = rename.trim(),
-                        segments = segments,
-                        connections = connections,
-                        proxyMode = proxyMode,
-                        proxySpec = proxySpec.trim(),
-                        cookie = cookie.trim(),
-                        referer = referer.trim(),
-                        extraHeaders = parseHeaders(headerText),
-                        saveTreeUri = treeUri
+                val found = onResolve(link)
+                if (found.size <= 1) {
+                    val one = found.firstOrNull()
+                    onSubmit(
+                        one?.url ?: link,
+                        optionsFor(
+                            rename.trim().ifBlank { one?.name.orEmpty() },
+                            one?.headers ?: emptyMap()
+                        )
                     )
-                )
-                onDismiss()
+                    onDismiss()
+                } else {
+                    // 一个分享里有好几个文件：先让用户挑，别一股脑全下
+                    picking = found
+                    chosen = found.map { it.url }.toSet()
+                    busy = false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "创建任务失败"
+                busy = false
+            }
+        }
+    }
+
+    fun confirmPick() {
+        val picked = picking.filter { it.url in chosen }
+        if (picked.isEmpty() || busy) return
+        error = null
+        busy = true
+        scope.launch {
+            var failed = 0
+            try {
+                picked.forEach { file ->
+                    runCatching {
+                        onSubmit(
+                            file.url,
+                            optionsFor(file.name, file.headers).copy(fileName = file.name)
+                        )
+                    }.onFailure { failed++ }
+                }
+                if (failed > 0) {
+                    error = "有 $failed 个文件没建成"
+                    busy = false
+                } else {
+                    onDismiss()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -152,6 +208,7 @@ fun NewTaskSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
         ) {
+            if (picking.isEmpty()) {
             Text(
                 text = "新建下载",
                 fontSize = 20.sp,
@@ -310,6 +367,140 @@ fun NewTaskSheet(
             }
 
             Spacer(Modifier.height(24.dp))
+            } else {
+                // ---- 多文件：勾选要下哪些
+                Text(
+                    text = "选择文件",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextMain,
+                    letterSpacing = (-0.4).sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "这个分享里有 ${picking.size} 个文件，已选 ${chosen.size} 个",
+                        fontSize = 12.sp,
+                        color = TextSub,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val allPicked = chosen.size == picking.size
+                    Text(
+                        text = if (allPicked) "取消全选" else "全选",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                chosen = if (allPicked) emptySet()
+                                else picking.map { it.url }.toSet()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+
+                picking.forEach { file ->
+                    val checked = file.url in chosen
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .clickable {
+                                chosen = if (checked) chosen - file.url else chosen + file.url
+                            }
+                            .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = {
+                                chosen = if (checked) chosen - file.url else chosen + file.url
+                            },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = Accent,
+                                uncheckedColor = Color(0xFFC6CBD4),
+                                checkmarkColor = Color.White
+                            )
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = file.name.ifBlank { "未命名文件" },
+                                fontSize = 13.sp,
+                                color = TextMain,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val size = file.size ?: 0L
+                            if (size > 0) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = formatSize(size),
+                                    fontSize = 10.5.sp,
+                                    color = TextSub
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (error != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(error.orEmpty(), fontSize = 12.sp, color = Danger)
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Button(
+                    onClick = { confirmPick() },
+                    enabled = chosen.isNotEmpty() && !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Accent,
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFFE6E9EF),
+                        disabledContentColor = Color(0xFFA4ABB8)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Text(
+                            text = "下载 ${chosen.size} 个文件",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Text(
+                    text = "返回修改链接",
+                    fontSize = 12.sp,
+                    color = TextSub,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy) {
+                            picking = emptyList()
+                            chosen = emptySet()
+                            error = null
+                        }
+                        .padding(vertical = 12.dp),
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 }

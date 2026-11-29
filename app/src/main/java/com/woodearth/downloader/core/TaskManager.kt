@@ -87,6 +87,8 @@ object TaskManager {
         url: String,
         headers: Map<String, String> = emptyMap(),
         options: TaskOptions = TaskOptions(),
+        /** 地址已经是插件解析过的直链时传 false，省掉一次重复解析。 */
+        usePlugin: Boolean = true,
     ) {
         val e = engine ?: error("未初始化")
         // 建任务前取一次最新设置：用户刚改完参数就能立刻生效
@@ -100,7 +102,7 @@ object TaskManager {
         // 先跑插件：命中就换成真实地址，没命中或解析失败都用原链接——
         // 插件是加速器，不能成为下载的前置条件。
         // 只有「调用方自己带了动态头」时才跳过：那说明链接已经是登录态直链了。
-        val target = if (headers.isEmpty()) {
+        val target = if (usePlugin && headers.isEmpty()) {
             com.woodearth.downloader.core.plugin.PluginManager.resolve(url) ?: url
         } else {
             url

@@ -125,13 +125,18 @@ object PluginManager {
         runCatching { iconFile(id)?.readBytes() }.getOrNull()
 
     /**
-     * 跑一遍插件解析。没匹配或解析失败都返回 null，
+     * 跑一遍插件解析。没匹配或解析失败都返回空列表，
      * 调用方据此回退到「原始链接直接下载」——插件不该成为下载的前置阻塞。
+     *
+     * 返回的可能是**多条**（网盘分享页里好几个文件），单文件插件就是一条。
      */
-    suspend fun resolve(url: String): String? {
-        val match = PluginEngine.match(_plugins.value, url) ?: return null
-        return PluginEngine.resolve(match, url, loadConfig(match.plugin))
+    suspend fun resolveAll(url: String): List<PluginEngine.ResolvedFile> {
+        val match = PluginEngine.match(_plugins.value, url) ?: return emptyList()
+        return PluginEngine.resolveAll(match, url, loadConfig(match.plugin))
     }
+
+    /** 只要第一条地址的老接口。 */
+    suspend fun resolve(url: String): String? = resolveAll(url).firstOrNull()?.url
 
     /** 找出会处理这个链接的插件（给界面提示用）。 */
     fun matchedPlugin(url: String): Plugin? = PluginEngine.match(_plugins.value, url)?.plugin

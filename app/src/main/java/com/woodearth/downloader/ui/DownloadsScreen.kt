@@ -433,7 +433,13 @@ fun DownloadsScreen() {
     if (showNew) {
         NewTaskSheet(
             onDismiss = { showNew = false },
-            onSubmit = { url, options -> TaskManager.add(url, options = options) }
+            onResolve = { link ->
+                com.woodearth.downloader.core.plugin.PluginManager.resolveAll(link)
+            },
+            // 地址已经是解析后的直链，别再跑一遍插件
+            onSubmit = { url, options ->
+                TaskManager.add(url, options = options, usePlugin = false)
+            }
         )
     }
 }
