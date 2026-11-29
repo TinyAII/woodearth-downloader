@@ -128,6 +128,14 @@ data class Plugin(
         val expiresHint: Int = 0,
         /** 登录页 / 登录请求用哪个 UA。不写就继承插件级的。 */
         val ua: String? = null,
+        /**
+         * 打开登录页前先清掉交给它的会话。
+         *
+         * 有些站点一看见 cookie 就跳去"已登录"的页面（夸克会跳 /list），
+         * 那种页面往往渲染不出来、看着像白屏。这种站点把 fresh 写成 true，
+         * 每次登录都从干净状态开始。默认 false：App 不替插件做主。
+         */
+        val fresh: Boolean = false,
     ) {
         enum class Type { WEB, FORM }
 
@@ -365,6 +373,7 @@ data class Plugin(
                 done = done,
                 expiresHint = l.optInt("expiresHint", 0),
                 ua = l.optString("ua").takeIf { it.isNotBlank() },
+                fresh = l.optBoolean("fresh", false),
             )
         }
 
@@ -501,6 +510,7 @@ data class Plugin(
             }
             if (l.expiresHint > 0) put("expiresHint", l.expiresHint)
             l.ua?.let { put("ua", it) }
+            if (l.fresh) put("fresh", true)
         }
 
         private fun stepJson(s: Step): JSONObject = JSONObject().apply {

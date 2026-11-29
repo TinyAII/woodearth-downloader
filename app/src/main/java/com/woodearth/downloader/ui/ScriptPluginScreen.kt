@@ -94,9 +94,9 @@ fun ScriptPluginScreen(plugin: Plugin) {
                     toast = { msg ->
                         post { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() }
                     },
-                    openLogin = { url, domains, answer ->
+                    openLogin = { url, domains, fresh, answer ->
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            loginAsk = LoginAsk(url, domains, answer)
+                            loginAsk = LoginAsk(url, domains, fresh, answer)
                         }
                     },
                 )
@@ -137,6 +137,7 @@ fun ScriptPluginScreen(plugin: Plugin) {
                         domains = ask.domains,
                     ),
                     userAgent = PluginManager.loginUserAgent(plugin),
+                    fresh = ask.fresh,
                     onDone = { cookies ->
                         PluginManager.saveSession(plugin.id, cookies)
                         loginAsk = null
@@ -156,6 +157,7 @@ fun ScriptPluginScreen(plugin: Plugin) {
 private class LoginAsk(
     val url: String,
     val domains: List<String>,
+    val fresh: Boolean,
     val answer: (Boolean) -> Unit,
 )
 
@@ -212,8 +214,8 @@ private class Bridge(
     private val scope: CoroutineScope,
     private val deliver: (String, String) -> Unit,
     private val toast: (String) -> Unit,
-    /** url / domains / 用户是否登录成功 */
-    private val openLogin: (String, List<String>, (Boolean) -> Unit) -> Unit,
+    /** url / domains / 是否要求干净会话 / 用户是否登录成功 */
+    private val openLogin: (String, List<String>, Boolean, (Boolean) -> Unit) -> Unit,
 ) {
     private val permissions = plugin.permissions.map { it.trim().lowercase() }
 
@@ -310,8 +312,24 @@ private class Bridge(
         val domains = opts?.optJSONArray("domains")?.let { arr ->
             (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
         } ?: plugin.login?.domains ?: emptyList()
-        openLogin(url, domains) { ok ->
+        val fresh = opts?.optBoolean("fresh", false) ?: plugin.login?.fresh ?: false
+        openLogin(url, domains, fresh) { ok ->
             deliver(id, if (ok) "{\"ok\":true}" else err("已取消登录"))
+        }
+    }
+
+    /**
+     * 清掉这个插件自己的会话（保存的 cookie + WebView 那份）。
+     * 默认不动会话；插件要"干净地重新登录"时自己调。
+     */
+    @JavascriptInterface
+    fun sessionClear(id: String) {
+        scope.launch {
+            runCatching { PluginManager.clearSession(plugin.id) }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching { android.webkit.CookieManager.getInstance().removeAllCookies(null) }
+            }
+            deliver(id, "{\"ok\":true}")
         }
     }
 
@@ -367,6 +385,9 @@ private const val BRIDGE_SHIM = """
       open: function(o){ return call('login', o); }
     },
     download: function(o){ return call('download', o); },
+    session: {
+      clear: function(){ return call('sessionClear', {}); }
+    },
     toast: function(m){ try { window.Native.toast(String(m)); } catch(e) {} },
     log: function(m){ try { window.Native.log(String(m)); } catch(e) {} }
   };

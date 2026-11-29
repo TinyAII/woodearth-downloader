@@ -137,6 +137,7 @@ fun PluginLoginSection(plugin: Plugin) {
                 LoginWebScreen(
                     pluginName = plugin.name,
                     login = login,
+                    fresh = login.fresh,
                     userAgent = PluginManager.loginUserAgent(plugin),
                     onDone = { cookies ->
                         PluginManager.saveSession(plugin.id, cookies)

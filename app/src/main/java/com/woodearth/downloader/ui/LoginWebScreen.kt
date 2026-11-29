@@ -6,6 +6,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import android.content.Intent
+import android.net.Uri
+import com.woodearth.downloader.core.plugin.UserAgents
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -51,6 +54,8 @@ import com.woodearth.downloader.core.plugin.Plugin
 fun LoginWebScreen(
     pluginName: String,
     login: Plugin.Login,
+    /** 打开前先清掉 WebView 的 cookie。由插件声明（login.fresh / wd.login.open({fresh:true})）。 */
+    fresh: Boolean = false,
     /** 登录页要用的 UA。网盘的扫码入口经常只在桌面 UA 下出现。 */
     userAgent: String,
     onDone: (Map<String, Map<String, String>>) -> Unit,
@@ -59,6 +64,10 @@ fun LoginWebScreen(
     var progress by remember { mutableIntStateOf(0) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // 页面加载完了但一个字都没有——站点自己渲染失败，用户得知道，也得有出路
+    var blank by remember { mutableStateOf(false) }
+    var forceMobile by remember { mutableStateOf(false) }
 
     BackHandler { onBack() }
 
@@ -144,6 +153,70 @@ fun LoginWebScreen(
             textAlign = TextAlign.Start
         )
 
+        if (blank) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Danger.copy(alpha = 0.08f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("页面没有加载出内容", fontSize = 12.sp, color = Danger)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "可能是站点不支持内嵌浏览器，换个方式试试。",
+                        fontSize = 10.5.sp,
+                        color = TextSub
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "重试",
+                    fontSize = 12.sp,
+                    color = Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            blank = false
+                            webView?.reload()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                Text(
+                    text = "手机版",
+                    fontSize = 12.sp,
+                    color = Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            forceMobile = true
+                            blank = false
+                            webView?.apply {
+                                settings.userAgentString = UserAgents.MOBILE
+                                reload()
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                Text(
+                    text = "浏览器",
+                    fontSize = 12.sp,
+                    color = Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(webView?.url ?: login.url))
+                                )
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -156,8 +229,10 @@ fun LoginWebScreen(
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.setSupportZoom(true)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
                     // UA 完全由插件决定：扫码页往往只对桌面 UA 显示二维码
-                    settings.userAgentString = userAgent
+                    settings.userAgentString = if (forceMobile) UserAgents.MOBILE else userAgent
 
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -171,15 +246,73 @@ fun LoginWebScreen(
                             progress = 100
                             // 让 cookie 尽快落盘，点「完成」时读得到
                             runCatching { CookieManager.getInstance().flush() }
+                            // 桌面 UA 拿到的往往是电脑版布局（1280 以上宽），
+                            // 塞进手机视口就溢出屏幕、看起来像白屏——按内容宽度缩到能看到全貌
+                            if (userAgent.contains("Windows NT") || userAgent.contains("Macintosh")) {
+                                view?.evaluateJavascript(FIT_TO_SCREEN_JS, null)
+                            }
+                            // 3 秒后量一下内容：SPA 渲染失败时 body 是空的，
+                            // 用户只看到白屏，这里主动把话说清楚
+                            view?.postDelayed({
+                                view.evaluateJavascript(MEASURE_JS) { res ->
+                                    val raw = res?.trim('"').orEmpty()
+                                    val text = raw.substringBefore('|').toIntOrNull() ?: 0
+                                    val height = raw.substringAfter('|').toIntOrNull() ?: 0
+                                    blank = text < 2 && height < 150
+                                }
+                            }, 3000)
+                        }
+
+                        // 资源加载失败/证书错误都记下来：白屏时靠这个查原因
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            error: android.webkit.WebResourceError?,
+                        ) {
+                            android.util.Log.w(
+                                "LoginWeb",
+                                "error ${request?.url} ${error?.errorCode} ${error?.description}"
+                            )
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            response: android.webkit.WebResourceResponse?,
+                        ) {
+                            android.util.Log.w(
+                                "LoginWeb",
+                                "http ${response?.statusCode} ${request?.url}"
+                            )
                         }
                     }
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progress = newProgress
                         }
+
+                        // 登录页的 JS 报错是白屏最常见的因，直接打到 logcat
+                        override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                            if (msg != null) {
+                                android.util.Log.i(
+                                    "LoginWeb",
+                                    "${msg.messageLevel()} ${msg.message()} @${msg.sourceId()}:${msg.lineNumber()}"
+                                )
+                            }
+                            return true
+                        }
                     }
                     webView = this
-                    loadUrl(login.url)
+                    // 只在插件要求 fresh 时清：有些站点看见 cookie 就跳去已登录页面，
+                    // 那种页面渲染不出来就成了白屏。App 不替插件做主，默认保持原样。
+                    if (fresh) {
+                        CookieManager.getInstance().removeAllCookies {
+                            runCatching { CookieManager.getInstance().flush() }
+                            post { loadUrl(login.url) }
+                        }
+                    } else {
+                        loadUrl(login.url)
+                    }
                 }
             }
         )
@@ -230,3 +363,37 @@ private fun parentDomain(url: String): String {
     val parts = host.split('.')
     return if (parts.size <= 2) host else parts.takeLast(2).joinToString(".")
 }
+
+/**
+ * 把溢出的桌面版页面缩到屏宽。
+ *
+ * 只在内容比视口宽时动手，正常手机版页面不受影响；
+ * 缩小后仍可双指放大看细节。
+ */
+private const val FIT_TO_SCREEN_JS = """
+(function () {
+  try {
+    var doc = document.documentElement;
+    var body = document.body;
+    var wide = Math.max(doc.scrollWidth, body ? body.scrollWidth : 0);
+    var view = window.innerWidth;
+    if (wide > view + 16) {
+      var z = (view / wide).toFixed(3);
+      if (body) body.style.zoom = z;
+    }
+  } catch (e) {}
+})();
+"""
+
+/** 量页面里到底有没有东西：正文字符数 + 滚动高度。 */
+private const val MEASURE_JS = """
+(function () {
+  try {
+    var b = document.body;
+    if (!b) return '0|0';
+    var t = (b.innerText || '').trim().length;
+    var h = b.scrollHeight || 0;
+    return t + '|' + h;
+  } catch (e) { return '0|0'; }
+})();
+"""
