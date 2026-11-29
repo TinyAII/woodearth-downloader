@@ -94,9 +94,9 @@ fun ScriptPluginScreen(plugin: Plugin) {
                     toast = { msg ->
                         post { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() }
                     },
-                    openLogin = { url, domains, fresh, answer ->
+                    openLogin = { url, domains, fresh, script, block, answer ->
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            loginAsk = LoginAsk(url, domains, fresh, answer)
+                            loginAsk = LoginAsk(url, domains, fresh, script, block, answer)
                         }
                     },
                 )
@@ -138,6 +138,8 @@ fun ScriptPluginScreen(plugin: Plugin) {
                     ),
                     userAgent = PluginManager.loginUserAgent(plugin),
                     fresh = ask.fresh,
+                    script = ask.script,
+                    block = ask.block,
                     onDone = { cookies ->
                         PluginManager.saveSession(plugin.id, cookies)
                         loginAsk = null
@@ -158,6 +160,8 @@ private class LoginAsk(
     val url: String,
     val domains: List<String>,
     val fresh: Boolean,
+    val script: String?,
+    val block: List<String>,
     val answer: (Boolean) -> Unit,
 )
 
@@ -214,8 +218,8 @@ private class Bridge(
     private val scope: CoroutineScope,
     private val deliver: (String, String) -> Unit,
     private val toast: (String) -> Unit,
-    /** url / domains / 是否要求干净会话 / 用户是否登录成功 */
-    private val openLogin: (String, List<String>, Boolean, (Boolean) -> Unit) -> Unit,
+    /** url / domains / 干净会话 / 注入脚本 / 拦截片段 / 用户是否登录成功 */
+    private val openLogin: (String, List<String>, Boolean, String?, List<String>, (Boolean) -> Unit) -> Unit,
 ) {
     private val permissions = plugin.permissions.map { it.trim().lowercase() }
 
@@ -313,9 +317,62 @@ private class Bridge(
             (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
         } ?: plugin.login?.domains ?: emptyList()
         val fresh = opts?.optBoolean("fresh", false) ?: plugin.login?.fresh ?: false
-        openLogin(url, domains, fresh) { ok ->
+        val script = opts?.optString("script")?.takeIf { it.isNotBlank() } ?: plugin.login?.script
+        val block = opts?.optJSONArray("block")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+        } ?: plugin.login?.block ?: emptyList()
+        openLogin(url, domains, fresh, script, block) { ok ->
             deliver(id, if (ok) "{\"ok\":true}" else err("已取消登录"))
         }
+    }
+
+    /**
+     * 直接把 cookie 写进插件会话。
+     *
+     * 给「不走网页登录」的插件用：自己调扫码接口轮询到 token，
+     * 再用这个把 cookie / 凭据塞进来，后面 wd.request 就带着走了。
+     * 入参形如 { "quark.cn": { "__pus": "xxx" } }
+     */
+    @JavascriptInterface
+    fun sessionSetCookies(id: String, json: String) {
+        if (!permissions.contains("session")) {
+            deliver(id, err("插件没有声明 session 权限"))
+            return
+        }
+        scope.launch {
+            val ok = runCatching {
+                val root = JSONObject(json)
+                val bag = root.keys().asSequence().associateWith { domain ->
+                    val o = root.optJSONObject(domain) ?: return@associateWith emptyMap<String, String>()
+                    o.keys().asSequence().associateWith { key -> o.optString(key) }
+                        .filterValues { it.isNotBlank() }
+                }.filterValues { it.isNotEmpty() }
+                if (bag.isEmpty()) throw IllegalArgumentException("没有可写的 cookie")
+                val merged = (PluginManager.session(plugin.id)?.cookies ?: emptyMap())
+                    .toMutableMap()
+                bag.forEach { (domain, cookies) ->
+                    val dst = merged.getOrPut(domain) { emptyMap() }.toMutableMap()
+                    dst.putAll(cookies)
+                    merged[domain] = dst
+                }
+                PluginManager.saveSession(plugin.id, merged)
+                true
+            }.getOrDefault(false)
+            deliver(id, if (ok) "{\"ok\":true}" else err("写入失败"))
+        }
+    }
+
+    /** 读回当前会话里存的 cookie。 */
+    @JavascriptInterface
+    fun sessionGet(id: String) {
+        if (!permissions.contains("session")) {
+            deliver(id, err("插件没有声明 session 权限"))
+            return
+        }
+        val bag = PluginManager.session(plugin.id)?.cookies ?: emptyMap()
+        val root = JSONObject()
+        bag.forEach { (domain, cookies) -> root.put(domain, JSONObject(cookies as Map<*, *>)) }
+        deliver(id, JSONObject().put("ok", true).put("cookies", root).toString())
     }
 
     /**
@@ -386,7 +443,9 @@ private const val BRIDGE_SHIM = """
     },
     download: function(o){ return call('download', o); },
     session: {
-      clear: function(){ return call('sessionClear', {}); }
+      clear: function(){ return call('sessionClear', {}); },
+      setCookies: function(o){ return call('sessionSetCookies', o); },
+      get: function(){ return call('sessionGet', {}); }
     },
     toast: function(m){ try { window.Native.toast(String(m)); } catch(e) {} },
     log: function(m){ try { window.Native.log(String(m)); } catch(e) {} }

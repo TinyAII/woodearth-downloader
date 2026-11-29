@@ -56,6 +56,10 @@ fun LoginWebScreen(
     login: Plugin.Login,
     /** 打开前先清掉 WebView 的 cookie。由插件声明（login.fresh / wd.login.open({fresh:true})）。 */
     fresh: Boolean = false,
+    /** 加载完执行的一段 JS（点开登录弹层、关遮罩）。不传就用 plugin.json 里的 login.script。 */
+    script: String? = login.script,
+    /** 不许停留的地址片段，命中就退回登录页。 */
+    block: List<String> = login.block,
     /** 登录页要用的 UA。网盘的扫码入口经常只在桌面 UA 下出现。 */
     userAgent: String,
     onDone: (Map<String, Map<String, String>>) -> Unit,
@@ -237,6 +241,8 @@ fun LoginWebScreen(
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+                    val blocked: (String) -> Boolean = { target -> block.blocks(target) }
+
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                             progress = 0
@@ -244,6 +250,10 @@ fun LoginWebScreen(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             progress = 100
+                            // 插件给的一段脚本：点开登录弹层、关掉"下载 App"的遮罩之类
+                            if (!script.isNullOrBlank()) {
+                                view?.evaluateJavascript(script, null)
+                            }
                             // 让 cookie 尽快落盘，点「完成」时读得到
                             runCatching { CookieManager.getInstance().flush() }
                             // 桌面 UA 拿到的往往是电脑版布局（1280 以上宽），
@@ -261,6 +271,27 @@ fun LoginWebScreen(
                                     blank = text < 2 && height < 150
                                 }
                             }, 3000)
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                        ): Boolean {
+                            val target = request?.url?.toString().orEmpty()
+                            if (blocked(target)) {
+                                view?.loadUrl(login.url)
+                                return true
+                            }
+                            return false
+                        }
+
+                        // SPA 改 hash 不触发上面的回调，只有这个能收到
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            super.doUpdateVisitedHistory(view, url, isReload)
+                            val target = url.orEmpty()
+                            if (blocked(target) && !target.equals(login.url, true)) {
+                                view?.loadUrl(login.url)
+                            }
                         }
 
                         // 资源加载失败/证书错误都记下来：白屏时靠这个查原因
@@ -318,6 +349,16 @@ fun LoginWebScreen(
         )
     }
 }
+
+/**
+ * 命中 login.block 里的片段就算越界。
+ *
+ * 为什么需要：有些站点（夸克）带着 cookie 打开首页会直接跳到文件列表，
+ * 而那个桌面版页面在手机 WebView 里整页渲染不出来。拦下来退回登录页，
+ * 比清 cookie 温和——会话留着，只是不去那个页面。
+ */
+private fun List<String>.blocks(url: String): Boolean =
+    isNotEmpty() && any { it.isNotBlank() && url.contains(it, ignoreCase = true) }
 
 /**
  * 从 WebView 的 cookie 桶里收 cookie。

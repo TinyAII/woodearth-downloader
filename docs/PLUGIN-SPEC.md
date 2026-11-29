@@ -119,6 +119,10 @@ await wd.download({ url: 直链, name: '文件名.mkv', headers: { Referer: '...
 // 清掉这个插件保存的会话（cookie）
 await wd.session.clear();
 
+// 会话读写（需 session 权限）：给"自己走 API 登录"的插件用
+await wd.session.setCookies({ 'example.com': { sid: 'xxx' } });
+const s = await wd.session.get();   // { ok, cookies: { 'example.com': {...} } }
+
 wd.toast('已完成');   // 原生 Toast
 wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
 ```
@@ -133,6 +137,7 @@ wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
 | `request:*` | 任意域名 |
 | `download` | 调 `wd.download` 推送下载 |
 | `login` | 调 `wd.login.open` |
+| `session` | 读写插件自己的会话（`wd.session.setCookies` / `get` / `clear`） |
 | `clipboard` | 读写剪贴板（预留） |
 
 安装时会把这些逐条列给用户确认，所以别写 `request:*`，写具体域名。
@@ -141,19 +146,82 @@ wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
 
 ## 登录
 
-**`login.url` 必须是"在这里能完成登录"的页面**，不是站点首页随便填一个。
+登录有三种做法，**不是只有一种**。按站点情况选：
 
-有些网盘把登录做成首页上的弹层（没有独立 `/login`），那就填首页；但要先确认：带着 cookie 打开时，它会不会跳去"已登录"的页面？会跳的那种站点，配上 `"fresh": true`：
+| 做法 | 适用 | 手段 |
+|---|---|---|
+| **① 打开网页登录** | 站点有能用的登录页 | `login.url` + 必要时 `script` / `block` |
+| **② 自己走 API 登录** | 有扫码/账号接口，或页面在 WebView 里就是渲染不出来 | `wd.request` + `wd.session.setCookies` |
+| **③ 清会话兜底** | 前两条都不灵 | `fresh: true` |
+
+### ① 网页登录：`url` / `script` / `block`
+
+**`url` 必须是"在这里能完成登录"的页面。**
 
 ```json
-"login": { "type": "web", "url": "https://pan.quark.cn/", "domains": ["quark.cn"], "fresh": true }
+"login": {
+  "type": "web",
+  "url": "https://pan.example.com/",
+  "domains": ["example.com"],
+
+  "script": "document.querySelector('.login-entry')?.click()",
+  "block": ["/list", "/drive"]
+}
 ```
 
-`fresh` 的意思是：**打开登录页前先清掉 WebView 的 cookie**，强制从"没登录"开始。不然站点一看 cookie 就跳去文件列表，而桌面版的列表页在手机 WebView 里可能整页渲染不出来——用户看到的就是白屏。
+- **`script`**：页面加载完执行一次。用来点开登录弹层、关掉"下载 App"的遮罩、预填账号。**这是你唯一能在别人页面里动手的地方**，写清楚的注释说明它做了什么。
+- **`block`**：不许停留的地址片段（子串匹配，不区分大小写）。命中就退回 `url`。专治"一看有 cookie 就跳去已登录页面、而那页面渲染不出来"的站点。
 
-代码插件也可以按需现调：`wd.login.open({ url, fresh: true })`。
+代码插件也能现给：
 
-> 已经登录的用户点「重新登录」时，App 不会自动清会话；插件要干净状态就显式写 `fresh` / 调 `wd.session.clear()`。
+```js
+await wd.login.open({
+  url: 'https://pan.example.com/',
+  script: "document.querySelector('.login-entry').click()",
+  block: ['/list'],
+});
+```
+
+### ② 自己走 API 登录（完全不用网页）
+
+适合扫码登录：拿二维码 → 轮询到确认 → 拿到凭据写进会话，全程不打开任何页面。
+
+```js
+// 1. 拿二维码
+const qr = await wd.request({ url: 'https://api.example.com/qr/token' });
+const { token, qrUrl } = JSON.parse(qr.body).data;
+
+// 2. 把 qrUrl 画成二维码（用你自己的库），轮询状态
+let cookie = null;
+for (let i = 0; i < 60; i++) {
+  await new Promise((r) => setTimeout(r, 2000));
+  const st = await wd.request({ url: 'https://api.example.com/qr/poll?token=' + token });
+  const s = JSON.parse(st.body).data;
+  if (s.status === 2) { cookie = s.cookie; break; }   // 已确认
+  if (s.status === 3) throw new Error('二维码过期，请刷新');
+}
+
+// 3. 把凭据写进会话，后面 wd.request / wd.download 自动带上
+await wd.session.setCookies({ 'example.com': cookie });
+```
+
+```js
+await wd.session.get();            // { ok, cookies: { "example.com": {...} } }
+await wd.session.setCookies({ "example.com": { "sid": "xxx" } });
+await wd.session.clear();
+```
+
+需要 `session` 权限。
+
+### ③ 清会话兜底：`fresh`
+
+```json
+"login": { "type": "web", "url": "...", "fresh": true }
+```
+
+打开登录页前清掉 WebView 的 cookie，强制从"没登录"开始。
+
+**这是最后的手段**：它碰到的是站点行为（跳去已登录页），治不了站点本身。优先用 `block`——那个只拦跳转，会话还能保留。
 
 ---
 
@@ -191,7 +259,7 @@ wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
 |---|---|
 | 插件导入了但列表里没有 | 导入时的错误提示；`id` 是不是被判重复 |
 | 打开插件页一片空白 | 页面里 `wd.log()` 有没有输出；`adb logcat -s PluginJS/` |
-| 登录页空白 | 换「手机版」或「浏览器」按钮试；站点是否只给桌面版；是否需要 `fresh` |
+| 登录页空白 | 换「手机版」或「浏览器」按钮试；站点是否只给桌面版；用 `block` 拦跳转；再不行走 API 登录 |
 | 请求 401 | 没登录 / 会话过期 / 该站点要 PC UA |
 | 下载 403 | 直链要 Cookie 或 Referer，`wd.download` 已自动带 Cookie，Referer 要自己给 |
 

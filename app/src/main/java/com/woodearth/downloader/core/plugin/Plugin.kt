@@ -136,6 +136,16 @@ data class Plugin(
          * 每次登录都从干净状态开始。默认 false：App 不替插件做主。
          */
         val fresh: Boolean = false,
+        /**
+         * 登录页加载完后执行的一段 JS。用来点开登录弹层、关掉"下载 App"遮罩、预填账号。
+         * 这是插件对登录页唯一的手脚，写清楚自己做了什么。
+         */
+        val script: String? = null,
+        /**
+         * 不许停留的地址片段。命中就拦下来，退回登录页。
+         * 有些站点一看有 cookie 就跳去"已登录"页面，而那个页面在 WebView 里渲染不出来。
+         */
+        val block: List<String> = emptyList(),
     ) {
         enum class Type { WEB, FORM }
 
@@ -374,6 +384,10 @@ data class Plugin(
                 expiresHint = l.optInt("expiresHint", 0),
                 ua = l.optString("ua").takeIf { it.isNotBlank() },
                 fresh = l.optBoolean("fresh", false),
+                script = l.optString("script").takeIf { it.isNotBlank() },
+                block = l.optJSONArray("block")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+                } ?: emptyList(),
             )
         }
 
@@ -511,6 +525,10 @@ data class Plugin(
             if (l.expiresHint > 0) put("expiresHint", l.expiresHint)
             l.ua?.let { put("ua", it) }
             if (l.fresh) put("fresh", true)
+            l.script?.let { put("script", it) }
+            if (l.block.isNotEmpty()) {
+                put("block", JSONArray().apply { l.block.forEach { put(it) } })
+            }
         }
 
         private fun stepJson(s: Step): JSONObject = JSONObject().apply {
