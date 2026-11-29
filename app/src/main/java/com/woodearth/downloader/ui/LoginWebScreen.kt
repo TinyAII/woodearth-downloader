@@ -194,16 +194,19 @@ fun LoginWebScreen(
  */
 private fun harvestCookies(login: Plugin.Login): Map<String, Map<String, String>> {
     val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return emptyMap()
+    // 没声明域就按登录页的父域收：登录在 passport.x.com、接口在 www.x.com 是最常见的情况，
+    // 只按 host 存的话，请求到别的子域就带不上了
+    val domains = login.domains.ifEmpty { listOf(parentDomain(login.url)) }
     val targets = buildList {
         add(login.url)
-        login.domains.forEach { add("https://$it/") }
+        domains.forEach { add("https://$it/") }
     }
     val out = mutableMapOf<String, MutableMap<String, String>>()
     for (target in targets) {
         val raw = runCatching { cm.getCookie(target) }.getOrNull()
         if (raw.isNullOrBlank()) continue
         val host = runCatching { java.net.URL(target).host }.getOrNull() ?: continue
-        val domain = login.domains
+        val domain = domains
             .filter { host == it || host.endsWith(".$it") }
             .maxByOrNull { it.length }
             ?: host
@@ -218,4 +221,12 @@ private fun harvestCookies(login: Plugin.Login): Map<String, Map<String, String>
         }
     }
     return out.mapValues { (_, bag) -> bag.toMap() }.filterValues { it.isNotEmpty() }
+}
+
+/** `passport.123pan.com` → `123pan.com`；本来就是裸域就原样返回。 */
+private fun parentDomain(url: String): String {
+    val host = runCatching { java.net.URL(url).host }.getOrNull().orEmpty()
+    if (host.isBlank()) return host
+    val parts = host.split('.')
+    return if (parts.size <= 2) host else parts.takeLast(2).joinToString(".")
 }

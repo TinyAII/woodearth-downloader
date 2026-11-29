@@ -375,6 +375,8 @@ private fun AddPluginSheet(
     var input by remember { mutableStateOf(initialRepo.orEmpty()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 代码插件安装前要先把权限摊开给用户看
+    var pendingPack by remember { mutableStateOf<PluginPack.Package?>(null) }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -415,12 +417,17 @@ private fun AddPluginSheet(
             loading = true
             error = null
             try {
-                withContext(Dispatchers.IO) {
-                    PluginPack.read(context, uri)
-                        .mapCatching { pack -> PluginManager.import(pack).getOrThrow() }
-                }
-                    .onSuccess { onDismiss() }
-                    .onFailure { error = it.message ?: "插件包无法识别" }
+                val read = withContext(Dispatchers.IO) { PluginPack.read(context, uri) }
+                read.onSuccess { pack ->
+                    // 纯数据插件直接装；带界面/权限的（代码插件）先让用户看权限再装
+                    if (pack.plugin.ui != null || pack.plugin.permissions.isNotEmpty()) {
+                        pendingPack = pack
+                    } else {
+                        PluginManager.import(pack)
+                            .onSuccess { onDismiss() }
+                            .onFailure { error = it.message ?: "导入失败" }
+                    }
+                }.onFailure { error = it.message ?: "插件包无法识别" }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -603,6 +610,81 @@ private fun AddPluginSheet(
                 Text(error.orEmpty(), fontSize = 11.sp, color = Danger)
             }
 
+            // 代码插件装之前摊开权限：装完再后悔的成本比读一遍高得多
+            pendingPack?.let { pack ->
+                val caps = pack.plugin.permissions
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingPack = null },
+                    containerColor = CardBg,
+                    title = {
+                        Text(
+                            text = "安装「${pack.plugin.name}」",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextMain
+                        )
+                    },
+                    text = {
+                        Column {
+                            val author = pack.plugin.author
+                            val home = pack.plugin.homepage
+                            if (author != null || home != null) {
+                                Text(
+                                    text = listOfNotNull(author?.let { "作者 $it" }, home).joinToString(" · "),
+                                    fontSize = 11.sp,
+                                    color = TextSub
+                                )
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            Text(
+                                text = "这个插件会自己执行代码，并要求以下能力：",
+                                fontSize = 12.sp,
+                                color = TextMain
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            if (caps.isEmpty()) {
+                                Text("（没有声明任何能力）", fontSize = 11.sp, color = TextSub)
+                            } else {
+                                caps.forEach { cap ->
+                                    Text(
+                                        text = "· " + permissionText(cap),
+                                        fontSize = 11.5.sp,
+                                        color = TextSub,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "只装你信任来源的插件。它能用这些能力把你的链接和登录态发出去。",
+                                fontSize = 11.sp,
+                                color = Danger
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val pack2 = pack
+                            pendingPack = null
+                            scope.launch {
+                                loading = true
+                                withContext(Dispatchers.IO) { PluginManager.import(pack2) }
+                                    .onSuccess { onDismiss() }
+                                    .onFailure { error = it.message ?: "导入失败" }
+                                loading = false
+                            }
+                        }) {
+                            Text("安装", fontSize = 13.sp, color = Accent)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingPack = null }) {
+                            Text("取消", fontSize = 13.sp, color = TextSub)
+                        }
+                    }
+                )
+            }
+
             Spacer(Modifier.height(16.dp))
 
             Button(
@@ -632,5 +714,25 @@ private fun AddPluginSheet(
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+/** 把 permissions 里的写法翻成人话。 */
+internal fun permissionText(cap: String): String {
+    val c = cap.trim()
+    val lower = c.lowercase()
+    return when {
+        lower.startsWith("request:") -> {
+            val target = c.substringAfter(':').trim()
+            when (target) {
+                "*" -> "访问任意网络地址"
+                else -> "访问 $target"
+            }
+        }
+
+        lower == "download" -> "把文件推送到下载列表"
+        lower == "login" -> "打开站点登录页，拿到登录状态"
+        lower == "clipboard" -> "读写剪贴板"
+        else -> c
     }
 }

@@ -110,6 +110,44 @@ object PluginEngine {
         }.getOrElse { Result.failure(it) }
     }
 
+    /**
+     * 按 URL 的域从会话里拼 Cookie 头（父域的 cookie 也会带上）。
+     * 代码插件推送下载时如果没自己给 Cookie，就用这个兜住。
+     */
+    fun cookieHeader(cookies: Map<String, Map<String, String>>, url: String): String? {
+        val host = runCatching { URL(url).host.lowercase() }.getOrNull() ?: return null
+        val keys = cookies.keys.filter { host == it || host.endsWith(".$it") }.sortedBy { it.length }
+        if (keys.isEmpty()) return null
+        val merged = LinkedHashMap<String, String>()
+        keys.forEach { cookies[it]?.forEach { (k, v) -> merged[k] = v } }
+        if (merged.isEmpty()) return null
+        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    /**
+     * 代码插件用的单次请求：带已保存的会话、能看到状态码（401 也是结果）。
+     * 返回的 [Fetch.cookies] 是这次请求之后的完整 cookie 表，调用方负责存回去。
+     */
+    data class Fetch(
+        val status: Int,
+        val body: String,
+        val url: String,
+        val cookies: Map<String, Map<String, String>>,
+    )
+
+    suspend fun fetch(
+        seed: Map<String, Map<String, String>>,
+        url: String,
+        method: String = "GET",
+        headers: Map<String, String> = emptyMap(),
+        body: String? = null,
+    ): Fetch? = withContext(Dispatchers.IO) {
+        runCatching {
+            Run(emptyList(), emptyList(), url, emptyMap(), seed, null)
+                .fetchOnce(url, method, headers, body)
+        }.getOrNull()
+    }
+
     // ---------------------------------------------------------------- 执行
 
     private class Run(
@@ -232,6 +270,8 @@ object PluginEngine {
             method: String,
             headers: Map<String, String>,
             body: String?,
+            /** 代码插件要自己看状态码（401 也是结果），规则步骤则视非 2xx 为失败。 */
+            acceptAnyStatus: Boolean = false,
         ): Response? {
             var target = url
             var verb = method.uppercase()
@@ -300,15 +340,17 @@ object PluginEngine {
                     continue
                 }
 
-                if (code !in 200..299) {
+                if (code !in 200..299 && !acceptAnyStatus) {
                     conn.disconnect()
                     return null
                 }
-                val text = runCatching { conn.inputStream.use { readLimited(it) } }.getOrNull()
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.let { input ->
+                    runCatching { input.use { readLimited(it) } }.getOrNull()
+                } ?: ""
                 conn.disconnect()
-                if (text == null) return null
                 session.referer = target
-                return Response(text, target)
+                return Response(code, text, target)
             }
             return null
         }
@@ -335,6 +377,17 @@ object PluginEngine {
 
         private fun hasHeader(headers: Map<String, String>, name: String): Boolean =
             headers.keys.any { it.equals(name, true) }
+
+        /** 代码插件的一次请求：跑完整跳转，把最终状态码和 cookie 交出去。 */
+        fun fetchOnce(
+            url: String,
+            method: String,
+            headers: Map<String, String>,
+            body: String?,
+        ): Fetch? {
+            val resp = request(url, method, headers, body, acceptAnyStatus = true) ?: return null
+            return Fetch(resp.status, resp.body, resp.url, session.snapshot())
+        }
 
         /**
          * 表单登录：POST 一次，把会话里的 cookie 交出去。
@@ -407,7 +460,7 @@ object PluginEngine {
         data object Failed : StepOut
     }
 
-    private data class Response(val body: String, val url: String)
+    private data class Response(val status: Int, val body: String, val url: String)
 
     /** 一次解析的会话：cookie jar + 最后访问的地址（当默认 Referer）。 */
     private class Session(seed: Map<String, Map<String, String>> = emptyMap()) {

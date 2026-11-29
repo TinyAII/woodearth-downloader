@@ -48,6 +48,15 @@ data class Plugin(
      * `inputs` 里的值作为 `{key}` 占位符喂给规则。
      */
     val page: Page? = null,
+    /**
+     * 代码插件的入口（相对 `ui/` 的文件名，例如 `index.html`）。
+     * 有它就说明这个插件自带界面和逻辑，由 WebView 跑，不再走 [steps]。
+     */
+    val ui: String? = null,
+    /** 代码插件声明要用的能力。没声明的能力，桥会直接拒绝。 */
+    val permissions: List<String> = emptyList(),
+    val author: String? = null,
+    val homepage: String? = null,
 ) {
     enum class Type { RULE, WEB }
 
@@ -207,11 +216,17 @@ data class Plugin(
             }.getOrDefault(Type.RULE)
             val webUrl = o.optJSONObject("web")?.optString("url")?.takeIf { it.isNotBlank() }
 
-            // 网页型必须给网址；规则型必须有步骤
+            // 网页型必须给网址；规则型必须有步骤；代码插件（带 ui 入口）两样都不要
             if (type == Type.WEB && webUrl.isNullOrBlank()) return null
 
+            val uiEntry = o.optString("ui").trim().trimStart('/').takeIf { it.isNotBlank() }
             val stepsArr = o.optJSONArray("steps")
-            if (type == Type.RULE && (stepsArr == null || stepsArr.length() == 0)) return null
+            if (uiEntry == null &&
+                type == Type.RULE &&
+                (stepsArr == null || stepsArr.length() == 0)
+            ) {
+                return null
+            }
 
             val steps = if (stepsArr == null) emptyList() else (0 until stepsArr.length()).mapNotNull { i ->
                 stepsArr.optJSONObject(i)?.let { parseStep(it) }
@@ -264,6 +279,14 @@ data class Plugin(
                 login = parseLogin(o.optJSONObject("login")),
                 ua = o.optString("ua").takeIf { it.isNotBlank() },
                 page = parsePage(o.optJSONObject("page")),
+                ui = uiEntry,
+                permissions = o.optJSONArray("permissions")?.let { arr ->
+                    (0 until arr.length()).mapNotNull {
+                        arr.optString(it).trim().takeIf { s -> s.isNotBlank() }
+                    }
+                } ?: emptyList(),
+                author = o.optString("author").takeIf { it.isNotBlank() },
+                homepage = o.optString("homepage").takeIf { it.isNotBlank() },
             )
         }.getOrNull()
 
@@ -411,6 +434,12 @@ data class Plugin(
             p.login?.let { put("login", loginJson(it)) }
             p.ua?.let { put("ua", it) }
             p.page?.let { put("page", pageJson(it)) }
+            p.ui?.let { put("ui", it) }
+            if (p.permissions.isNotEmpty()) {
+                put("permissions", JSONArray().apply { p.permissions.forEach { put(it) } })
+            }
+            p.author?.let { put("author", it) }
+            p.homepage?.let { put("homepage", it) }
         }
 
         private fun pageJson(pg: Page): JSONObject = JSONObject().apply {

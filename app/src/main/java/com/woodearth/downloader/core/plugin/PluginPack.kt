@@ -38,6 +38,10 @@ object PluginPack {
     private const val MAX_ICON = 2 * 1024 * 1024
     private const val MAX_README = 64 * 1024
     private const val MAX_ENTRIES = 64
+    /** 代码插件：单个界面文件 512 KB，整包界面文件 4 MB，最多 40 个。 */
+    private const val MAX_UI_FILE = 512 * 1024
+    private const val MAX_UI_TOTAL = 4 * 1024 * 1024
+    private const val MAX_UI_FILES = 40
     /** 整个包的上限。插件定义的 JSON 才几 KB，图标撑死 1 MB。 */
     private const val MAX_PACK = 8L * 1024 * 1024
 
@@ -46,6 +50,8 @@ object PluginPack {
         /** 原样保留 PNG 字节，由 PluginManager 落盘。 */
         val icon: ByteArray?,
         val readme: String?,
+        /** 代码插件的界面文件：`ui/` 下的相对路径 → 内容。 */
+        val uiFiles: Map<String, ByteArray> = emptyMap(),
     )
 
     /** zip 魔数判断。比扩展名可靠——用户从聊天软件存下来的文件常被改名。 */
@@ -74,6 +80,8 @@ object PluginPack {
         var icon: ByteArray? = null
         var readme: String? = null
         var count = 0
+        val uiFiles = LinkedHashMap<String, ByteArray>()
+        var uiBytes = 0
 
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
@@ -99,6 +107,22 @@ object PluginPack {
                             name.endsWith("/$ENTRY_README", true) -> {
                             readme = readLimited(zip, MAX_README).toString(Charsets.UTF_8)
                         }
+
+                        // 代码插件的界面文件：只认 ui/ 下面的，路径里的 .. 一律拒绝
+                        name.contains("/ui/", true) || name.startsWith("ui/", true) -> {
+                            val at = name.lowercase().indexOf("ui/")
+                            val rel = name.substring(at + 3).trimStart('/')
+                            if (rel.isEmpty() || rel.contains("..")) continue
+                            if (uiFiles.size >= MAX_UI_FILES) {
+                                return Result.failure(IllegalArgumentException("插件界面文件太多"))
+                            }
+                            val data = readLimited(zip, MAX_UI_FILE)
+                            uiBytes += data.size
+                            if (uiBytes > MAX_UI_TOTAL) {
+                                return Result.failure(IllegalArgumentException("插件界面文件太大"))
+                            }
+                            uiFiles[rel] = data
+                        }
                     }
                 }
             }
@@ -109,7 +133,13 @@ object PluginPack {
         val text = json ?: return Result.failure(IllegalArgumentException("插件包里缺少 plugin.json"))
         val plugin = runCatching { Plugin.fromJson(JSONObject(text)) }.getOrNull()
             ?: return Result.failure(IllegalArgumentException("plugin.json 格式不对"))
-        return Result.success(Package(plugin, icon, readme))
+        val entry = plugin.ui
+        if (entry != null && uiFiles.keys.none { it.equals(entry, true) }) {
+            return Result.failure(
+                IllegalArgumentException("plugin.json 写了 ui 入口 $entry，但包里没有 ui/$entry")
+            )
+        }
+        return Result.success(Package(plugin, icon, readme, uiFiles))
     }
 
     fun write(
@@ -117,6 +147,8 @@ object PluginPack {
         plugin: Plugin,
         icon: ByteArray?,
         readme: String?,
+        /** 代码插件的界面文件，原样塞回包里。 */
+        uiFiles: Map<String, ByteArray> = emptyMap(),
     ) {
         ZipOutputStream(out).use { zip ->
             zip.putNextEntry(ZipEntry(ENTRY_PLUGIN))
@@ -126,6 +158,12 @@ object PluginPack {
             if (icon != null && icon.isNotEmpty()) {
                 zip.putNextEntry(ZipEntry(ENTRY_ICON))
                 zip.write(icon)
+                zip.closeEntry()
+            }
+            uiFiles.forEach { (rel, data) ->
+                if (rel.contains("..")) return@forEach
+                zip.putNextEntry(ZipEntry("ui/$rel"))
+                zip.write(data)
                 zip.closeEntry()
             }
             val doc = readme?.takeIf { it.isNotBlank() } ?: defaultReadme(plugin)

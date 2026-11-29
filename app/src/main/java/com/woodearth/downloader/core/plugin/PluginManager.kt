@@ -49,10 +49,49 @@ object PluginManager {
         return validate(plugin).mapCatching { persist(it, null) }
     }
 
-    /** 导入一个插件包（.wdplugin）。包里的 icon.png 一并落盘。 */
+    /** 导入一个插件包（.wdplugin）。包里的 icon.png 和代码插件界面一并落盘。 */
     fun import(pack: PluginPack.Package): Result<Plugin> {
         val plugin = pack.plugin
-        return validate(plugin).mapCatching { persist(it, pack.icon) }
+        return validate(plugin).mapCatching {
+            // 先清掉上一版的界面文件，避免删了文件还残留旧东西
+            if (pack.uiFiles.isNotEmpty()) writeUi(plugin.id, pack.uiFiles) else clearUi(plugin.id)
+            persist(it, pack.icon)
+        }
+    }
+
+    /** 代码插件的界面目录；没有时返回 null。 */
+    fun uiDir(id: String): File? {
+        val d = dir ?: return null
+        return File(d, id).takeIf { it.isDirectory }
+    }
+
+    /** 导出代码插件时，把界面文件原样读出来塞回包里。 */
+    fun uiFiles(id: String): Map<String, ByteArray> {
+        val root = uiDir(id) ?: return emptyMap()
+        return runCatching {
+            root.walkTopDown()
+                .filter { it.isFile }
+                .take(40)
+                .associate { it.relativeTo(root).path.replace('\\', '/') to it.readBytes() }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeUi(id: String, files: Map<String, ByteArray>) {
+        val d = dir ?: return
+        val root = File(d, id)
+        clearUi(id)
+        root.mkdirs()
+        files.forEach { (rel, data) ->
+            if (rel.contains("..")) return@forEach
+            val target = File(root, rel)
+            target.parentFile?.mkdirs()
+            runCatching { target.writeBytes(data) }
+        }
+    }
+
+    private fun clearUi(id: String) {
+        val d = dir ?: return
+        runCatching { File(d, id).deleteRecursively() }
     }
 
     /** 只做校验，不落盘。规则型和网页型的必填项不一样，分开判。 */
@@ -65,7 +104,17 @@ object PluginManager {
                 return Result.failure(IllegalArgumentException("网页型插件必须有 web.url"))
             }
         } else {
-            // 只有规则型才必须有 steps。网页型插件的 steps 本来就是空的，
+            // 代码插件（带 ui 入口）自己写逻辑，不需要 steps；
+            // 只有纯规则插件才必须有 steps 和合法 match。
+            if (plugin.ui != null) {
+                // 代码插件靠 JS 自己判断链接，match 可以空；写了就校验一下
+                if (plugin.match.isNotBlank()) {
+                    runCatching { Regex(plugin.match) }.onFailure {
+                        return Result.failure(IllegalArgumentException("match 正则无效：${it.message}"))
+                    }
+                }
+                return Result.success(plugin)
+            }
             // 之前这里不分类型一律卡掉，导致「网页型插件导出的 JSON 再也导不回来」。
             if (plugin.steps.isEmpty()) {
                 return Result.failure(IllegalArgumentException("规则型插件的 steps 不能为空"))
@@ -107,6 +156,7 @@ object PluginManager {
         val d = dir ?: return
         File(d, "$id.json").delete()
         File(d, "$id.icon.png").delete()
+        clearUi(id)
         reload()
     }
 

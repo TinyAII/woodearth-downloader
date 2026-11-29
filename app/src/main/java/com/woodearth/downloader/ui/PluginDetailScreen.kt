@@ -113,6 +113,7 @@ fun PluginDetailScreen(
                             plugin = plugin,
                             icon = PluginManager.iconBytes(plugin.id),
                             readme = null,
+                            uiFiles = PluginManager.uiFiles(plugin.id),
                         )
                     }
                 }
@@ -236,6 +237,11 @@ fun PluginDetailScreen(
             Line()
 
             InfoLine("插件 ID", plugin.id, mono = true)
+            plugin.author?.let { InfoLine("作者", it) }
+            plugin.homepage?.let { InfoLine("主页", it, mono = true) }
+            if (plugin.permissions.isNotEmpty()) {
+                InfoLine("权限", plugin.permissions.joinToString("、") { permissionText(it) })
+            }
 
             // ---- 登录态（组件里自带网页登录 / 表单登录，不跳页面）
             plugin.login?.let { login ->

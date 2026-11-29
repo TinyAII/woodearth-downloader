@@ -134,6 +134,7 @@ fun PluginWorkspaceScreen(
         ) {
             when {
                 current == null -> NoPluginHint(onManagePlugins)
+                current.ui != null -> key(current.id) { ScriptPluginScreen(current) }
                 current.type == Plugin.Type.WEB -> key(current.id) { WebContent(current) }
                 else -> key(current.id) { PluginPageScreen(plugin = current) }
             }
