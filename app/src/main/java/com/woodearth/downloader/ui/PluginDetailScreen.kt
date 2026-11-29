@@ -89,12 +89,6 @@ fun PluginDetailScreen(
     val web = plugin.type == Plugin.Type.WEB
     val scope = rememberCoroutineScope()
 
-    // 登录：网页登录整屏接管，表单登录用对话框
-    var showLoginWeb by remember { mutableStateOf(false) }
-    var showLoginForm by remember { mutableStateOf(false) }
-    var loginValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var loginBusy by remember { mutableStateOf(false) }
-    var loginError by remember { mutableStateOf<String?>(null) }
 
     fun copyJson() {
         val text = PluginManager.export(plugin.id) ?: return
@@ -130,23 +124,6 @@ fun PluginDetailScreen(
                 Toast.LENGTH_SHORT
             ).show()
         }
-    }
-
-    // 网页登录：整屏接管，登录完成后从 WebView 收 cookie 落盘
-    val login = plugin.login
-    if (showLoginWeb && login != null) {
-        LoginWebScreen(
-            pluginName = plugin.name,
-            login = login,
-            userAgent = PluginManager.loginUserAgent(plugin),
-            onDone = { cookies ->
-                PluginManager.saveSession(plugin.id, cookies)
-                showLoginWeb = false
-                Toast.makeText(context, "登录态已保存", Toast.LENGTH_SHORT).show()
-            },
-            onBack = { showLoginWeb = false }
-        )
-        return
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -260,77 +237,11 @@ fun PluginDetailScreen(
 
             InfoLine("插件 ID", plugin.id, mono = true)
 
-            // ---- 登录态（只有声明了 login 的插件才有）
+            // ---- 登录态（组件里自带网页登录 / 表单登录，不跳页面）
             plugin.login?.let { login ->
-                val version by PluginSessionStore.version.collectAsStateWithLifecycle()
-                val stored = remember(plugin.id, version) { PluginManager.session(plugin.id) }
-                val loggedIn = stored != null
                 SectionLabel("登录")
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = if (loggedIn) "已登录" else "未登录",
-                            fontSize = 14.sp,
-                            color = TextMain
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = if (loggedIn) {
-                                val t = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
-                                    .format(java.util.Date(stored?.savedAt ?: 0L))
-                                "保存于 $t" + if (login.expiresHint > 0) " · 约 ${login.expiresHint} 天可能过期" else ""
-                            } else {
-                                "这个站点的分享页要登录才能取到直链"
-                            },
-                            fontSize = 11.sp,
-                            color = TextSub
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (loggedIn) CardBg else Accent)
-                            .clickable {
-                                if (login.type == Plugin.Login.Type.WEB) {
-                                    showLoginWeb = true
-                                } else {
-                                    loginValues = login.fields.associate { it.key to "" }
-                                    loginError = null
-                                    showLoginForm = true
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = if (loggedIn) "重新登录" else "登录",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (loggedIn) TextMain else Color.White
-                        )
-                    }
-                }
-                if (loggedIn) {
-                    Text(
-                        text = "退出登录",
-                        fontSize = 12.sp,
-                        color = Danger,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { PluginManager.clearSession(plugin.id) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                            .padding(bottom = 6.dp)
-                    )
-                }
-                InfoLine(
-                    "User-Agent",
-                    UserAgents.label(login.ua ?: plugin.ua)
-                )
+                PluginLoginSection(plugin)
+                InfoLine("User-Agent", UserAgents.label(login.ua ?: plugin.ua))
                 Line()
             }
 
@@ -496,95 +407,6 @@ fun PluginDetailScreen(
         }
     }
 
-    // 表单登录：账号密码只在这次请求里用，密码不落盘
-    if (showLoginForm && login != null) {
-        AlertDialog(
-            onDismissRequest = { if (!loginBusy) showLoginForm = false },
-            containerColor = CardBg,
-            title = {
-                Text(
-                    text = "登录 · ${plugin.name}",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextMain
-                )
-            },
-            text = {
-                Column {
-                    login.fields.forEach { field ->
-                        Text(field.label, fontSize = 12.sp, color = TextSub)
-                        Spacer(Modifier.height(5.dp))
-                        TextField(
-                            value = loginValues[field.key].orEmpty(),
-                            onValueChange = { v ->
-                                loginValues = loginValues + (field.key to v)
-                                loginError = null
-                            },
-                            singleLine = true,
-                            visualTransformation = if (field.secret) {
-                                androidx.compose.ui.text.input.PasswordVisualTransformation()
-                            } else {
-                                androidx.compose.ui.text.input.VisualTransformation.None
-                            },
-                            textStyle = TextStyle(fontSize = 14.sp, color = TextMain),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color.White,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                cursorColor = Accent
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    }
-                    Text(
-                        text = "密码只用于这一次登录，不会保存。",
-                        fontSize = 11.sp,
-                        color = TextSub
-                    )
-                    if (loginError != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(loginError.orEmpty(), fontSize = 11.sp, color = Danger)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !loginBusy,
-                    onClick = {
-                        loginBusy = true
-                        loginError = null
-                        scope.launch {
-                            PluginManager.loginForm(plugin, loginValues)
-                                .onSuccess {
-                                    showLoginForm = false
-                                    loginValues = emptyMap()
-                                    Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { loginError = it.message ?: "登录失败" }
-                            loginBusy = false
-                        }
-                    }
-                ) {
-                    Text(
-                        text = if (loginBusy) "登录中…" else "登录",
-                        fontSize = 13.sp,
-                        color = Accent
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !loginBusy,
-                    onClick = { showLoginForm = false }
-                ) {
-                    Text("取消", fontSize = 13.sp, color = TextSub)
-                }
-            }
-        )
-    }
 }
 
 // ---------------------------------------------------------------- 组件

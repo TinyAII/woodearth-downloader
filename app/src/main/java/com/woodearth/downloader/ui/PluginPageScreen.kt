@@ -86,7 +86,6 @@ fun PluginPageScreen(
 
     val linkKey = page.inputs.firstOrNull { it.type == Plugin.Page.InputType.URL }?.key ?: "link"
     val link = values[linkKey].orEmpty().trim()
-    val needLogin = plugin.login != null && PluginManager.session(plugin.id) == null
 
     /** 推送一批：逐条建任务，会话头（Cookie / Referer / UA）一起带上。 */
     fun startPush(list: List<PluginEngine.ResolvedFile>) {
@@ -203,32 +202,10 @@ fun PluginPageScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
         ) {
-            if (needLogin) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Accent.copy(alpha = 0.06f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "这个站点需要登录才能取到文件",
-                        fontSize = 11.5.sp,
-                        color = TextSub,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "去登录",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Accent,
-                        modifier = Modifier
-                            .clickable(enabled = onDetail != null) { onDetail?.invoke() }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
+            // 登录入口就在页面上：状态、登录、退出，不用跳到别的页面
+            if (plugin.login != null) {
+                PluginLoginSection(plugin)
+                Spacer(Modifier.height(2.dp))
             }
 
             page.inputs.forEach { input ->
