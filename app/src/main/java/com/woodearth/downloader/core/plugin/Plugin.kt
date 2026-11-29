@@ -41,8 +41,57 @@ data class Plugin(
      * 不写就用默认手机 UA。登录页可以用 [Login.ua] 单独覆盖。
      */
     val ua: String? = null,
+    /**
+     * 插件的操作页面（声明式）。不写就用内置的默认页：一个链接输入框 + 解析 + 文件列表。
+     *
+     * 页面只描述**界面**，不描述逻辑——解析仍然走 [steps]，
+     * `inputs` 里的值作为 `{key}` 占位符喂给规则。
+     */
+    val page: Page? = null,
 ) {
     enum class Type { RULE, WEB }
+
+    /**
+     * 插件的操作页面。字段都给了默认值，插件只写想改的那几项就行，
+     * 一项不写就等于内置默认页（一个链接框 + 解析 + 文件列表）。
+     */
+    data class Page(
+        val title: String = "",
+        val inputs: List<Input> = emptyList(),
+        val actionLabel: String = "解析",
+        val resultTitle: String = "共 \$count 个文件",
+        val showSize: Boolean = true,
+        val multiple: Boolean = true,
+        val pushLabel: String = "推送选中",
+        val pushAllLabel: String = "全部推送",
+    ) {
+        data class Input(
+            val key: String,
+            val label: String,
+            /** URL 类型的输入就是「要解析的链接」，其余进配置表当 `{key}` 用。 */
+            val type: InputType = InputType.TEXT,
+            val placeholder: String = "",
+            val required: Boolean = false,
+            val default: String = "",
+        )
+
+        enum class InputType { URL, TEXT }
+
+        companion object {
+            /** 默认页：一个链接框，够大多数单文件插件用。 */
+            val DEFAULT = Page(
+                inputs = listOf(
+                    Input(
+                        key = "link",
+                        label = "分享链接",
+                        type = InputType.URL,
+                        placeholder = "https://…",
+                        required = true,
+                    )
+                )
+            )
+        }
+    }
 
     /**
      * 怎么拿到登录态。
@@ -214,8 +263,43 @@ data class Plugin(
                 config = config,
                 login = parseLogin(o.optJSONObject("login")),
                 ua = o.optString("ua").takeIf { it.isNotBlank() },
+                page = parsePage(o.optJSONObject("page")),
             )
         }.getOrNull()
+
+        private fun parsePage(p: JSONObject?): Page? {
+            if (p == null) return null
+            val inputs = p.optJSONArray("inputs")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val key = o.optString("key").trim()
+                    if (key.isBlank()) return@mapNotNull null
+                    Page.Input(
+                        key = key,
+                        label = o.optString("label", key),
+                        type = runCatching {
+                            Page.InputType.valueOf(o.optString("type", "text").uppercase())
+                        }.getOrDefault(Page.InputType.TEXT),
+                        placeholder = o.optString("placeholder"),
+                        required = o.optBoolean("required", false),
+                        default = o.optString("default"),
+                    )
+                }
+            } ?: emptyList()
+            val action = p.optJSONObject("action")
+            val result = p.optJSONObject("result")
+            val primary = result?.optJSONObject("primary")
+            return Page(
+                title = p.optString("title"),
+                inputs = inputs,
+                actionLabel = action?.optString("label").orEmpty().ifBlank { "解析" },
+                resultTitle = result?.optString("title").orEmpty().ifBlank { "共 \$count 个文件" },
+                showSize = result?.optBoolean("showSize", true) ?: true,
+                multiple = result?.optBoolean("multiple", true) ?: true,
+                pushLabel = primary?.optString("label").orEmpty().ifBlank { "推送选中" },
+                pushAllLabel = primary?.optString("labelAll").orEmpty().ifBlank { "全部推送" },
+            )
+        }
 
         private fun parseLogin(l: JSONObject?): Login? {
             if (l == null) return null
@@ -326,6 +410,38 @@ data class Plugin(
             }
             p.login?.let { put("login", loginJson(it)) }
             p.ua?.let { put("ua", it) }
+            p.page?.let { put("page", pageJson(it)) }
+        }
+
+        private fun pageJson(pg: Page): JSONObject = JSONObject().apply {
+            if (pg.title.isNotBlank()) put("title", pg.title)
+            if (pg.inputs.isNotEmpty()) {
+                put("inputs", JSONArray().apply {
+                    pg.inputs.forEach { i ->
+                        put(JSONObject().apply {
+                            put("key", i.key)
+                            put("label", i.label)
+                            put("type", i.type.name.lowercase())
+                            if (i.placeholder.isNotBlank()) put("placeholder", i.placeholder)
+                            if (i.required) put("required", true)
+                            if (i.default.isNotBlank()) put("default", i.default)
+                        })
+                    }
+                })
+            }
+            put("action", JSONObject().put("label", pg.actionLabel))
+            put("result", JSONObject().apply {
+                put("title", pg.resultTitle)
+                put("showSize", pg.showSize)
+                put("multiple", pg.multiple)
+                put(
+                    "primary",
+                    JSONObject().apply {
+                        put("label", pg.pushLabel)
+                        put("labelAll", pg.pushAllLabel)
+                    }
+                )
+            })
         }
 
         private fun loginJson(l: Login): JSONObject = JSONObject().apply {

@@ -131,12 +131,17 @@ object PluginManager {
      *
      * 返回的可能是**多条**（网盘分享页里好几个文件），单文件插件就是一条。
      */
-    suspend fun resolveAll(url: String): List<PluginEngine.ResolvedFile> {
+    suspend fun resolveAll(
+        url: String,
+        /** 页面上填的额外参数（提取码之类），会盖过插件里存的配置值。 */
+        extra: Map<String, String> = emptyMap(),
+    ): List<PluginEngine.ResolvedFile> {
         val match = PluginEngine.match(_plugins.value, url) ?: return emptyList()
         // 有登录态就带上，网盘这类站点不给 cookie 连列表都拿不到
         val seed = PluginSessionStore.load(match.plugin.id)?.cookies ?: emptyMap()
         val ua = UserAgents.resolve(match.plugin.ua)
-        return PluginEngine.resolveAll(match, url, loadConfig(match.plugin), seed, ua)
+        val config = loadConfig(match.plugin) + extra
+        return PluginEngine.resolveAll(match, url, config, seed, ua)
     }
 
     /** 只要第一条地址的老接口。 */
