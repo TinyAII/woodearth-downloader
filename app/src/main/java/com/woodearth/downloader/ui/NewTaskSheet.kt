@@ -124,7 +124,9 @@ fun NewTaskSheet(
         // 插件会话里带出来的 Cookie / Referer 用来补空缺；用户手填的优先
         cookie = cookie.trim().ifBlank { session["Cookie"].orEmpty() },
         referer = referer.trim().ifBlank { session["Referer"].orEmpty() },
-        extraHeaders = parseHeaders(headerText),
+        // 插件声明的 UA 也要一路带到下载请求，网盘直链常校验它；手填的请求头仍然优先
+        extraHeaders = (session["User-Agent"]?.let { mapOf("User-Agent" to it) } ?: emptyMap()) +
+            parseHeaders(headerText),
         saveTreeUri = treeUri
     )
 

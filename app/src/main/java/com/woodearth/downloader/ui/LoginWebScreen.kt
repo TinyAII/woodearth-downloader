@@ -51,6 +51,8 @@ import com.woodearth.downloader.core.plugin.Plugin
 fun LoginWebScreen(
     pluginName: String,
     login: Plugin.Login,
+    /** 登录页要用的 UA。网盘的扫码入口经常只在桌面 UA 下出现。 */
+    userAgent: String,
     onDone: (Map<String, Map<String, String>>) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -154,9 +156,8 @@ fun LoginWebScreen(
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.setSupportZoom(true)
-                    settings.userAgentString = settings.userAgentString
-                        ?.replace("; wv", "")
-                        ?.replace(" Version/4.0", "")
+                    // UA 完全由插件决定：扫码页往往只对桌面 UA 显示二维码
+                    settings.userAgentString = userAgent
 
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

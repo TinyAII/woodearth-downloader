@@ -135,7 +135,8 @@ object PluginManager {
         val match = PluginEngine.match(_plugins.value, url) ?: return emptyList()
         // 有登录态就带上，网盘这类站点不给 cookie 连列表都拿不到
         val seed = PluginSessionStore.load(match.plugin.id)?.cookies ?: emptyMap()
-        return PluginEngine.resolveAll(match, url, loadConfig(match.plugin), seed)
+        val ua = UserAgents.resolve(match.plugin.ua)
+        return PluginEngine.resolveAll(match, url, loadConfig(match.plugin), seed, ua)
     }
 
     /** 只要第一条地址的老接口。 */
@@ -159,9 +160,18 @@ object PluginManager {
     /** 表单登录：跑一次登录接口，成功后把 cookie 存下来。密码不保存。 */
     suspend fun loginForm(plugin: Plugin, values: Map<String, String>): Result<Unit> {
         val login = plugin.login ?: return Result.failure(IllegalStateException("这个插件没声明登录"))
-        return PluginEngine.loginForm(login, values).map { cookies ->
+        val ua = UserAgents.resolve(login.ua) ?: UserAgents.resolve(plugin.ua)
+        return PluginEngine.loginForm(login, values, ua).map { cookies ->
             PluginSessionStore.save(plugin.id, cookies)
         }
+    }
+
+    /** 登录页（网页登录）该用哪个 UA。 */
+    fun loginUserAgent(plugin: Plugin): String {
+        val login = plugin.login
+        return UserAgents.resolve(login?.ua)
+            ?: UserAgents.resolve(plugin.ua)
+            ?: UserAgents.MOBILE
     }
 
     // ---------- 插件配置 ----------

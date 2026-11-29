@@ -36,6 +36,11 @@ data class Plugin(
     val config: List<ConfigField> = emptyList(),
     /** 登录方式。有它，详情页才会出现「登录」入口，解析时才会带上登录态。 */
     val login: Login? = null,
+    /**
+     * 插件级 User-Agent：`pc` / `mobile` 走预设，其它字符串当原始 UA。
+     * 不写就用默认手机 UA。登录页可以用 [Login.ua] 单独覆盖。
+     */
+    val ua: String? = null,
 ) {
     enum class Type { RULE, WEB }
 
@@ -63,6 +68,8 @@ data class Plugin(
         val done: Done? = null,
         /** 只是给界面提示「多久可能过期」，不硬卡。 */
         val expiresHint: Int = 0,
+        /** 登录页 / 登录请求用哪个 UA。不写就继承插件级的。 */
+        val ua: String? = null,
     ) {
         enum class Type { WEB, FORM }
 
@@ -206,6 +213,7 @@ data class Plugin(
                 webUrl = webUrl,
                 config = config,
                 login = parseLogin(o.optJSONObject("login")),
+                ua = o.optString("ua").takeIf { it.isNotBlank() },
             )
         }.getOrNull()
 
@@ -249,6 +257,7 @@ data class Plugin(
                 fields = fields,
                 done = done,
                 expiresHint = l.optInt("expiresHint", 0),
+                ua = l.optString("ua").takeIf { it.isNotBlank() },
             )
         }
 
@@ -316,6 +325,7 @@ data class Plugin(
                 put("config", JSONArray().apply { p.config.forEach { put(configJson(it)) } })
             }
             p.login?.let { put("login", loginJson(it)) }
+            p.ua?.let { put("ua", it) }
         }
 
         private fun loginJson(l: Login): JSONObject = JSONObject().apply {
@@ -345,6 +355,7 @@ data class Plugin(
                 })
             }
             if (l.expiresHint > 0) put("expiresHint", l.expiresHint)
+            l.ua?.let { put("ua", it) }
         }
 
         private fun stepJson(s: Step): JSONObject = JSONObject().apply {

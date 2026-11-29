@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginManager
 import com.woodearth.downloader.core.plugin.PluginSessionStore
+import com.woodearth.downloader.core.plugin.UserAgents
 import com.woodearth.downloader.core.plugin.PluginPack
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +138,7 @@ fun PluginDetailScreen(
         LoginWebScreen(
             pluginName = plugin.name,
             login = login,
+            userAgent = PluginManager.loginUserAgent(plugin),
             onDone = { cookies ->
                 PluginManager.saveSession(plugin.id, cookies)
                 showLoginWeb = false
@@ -325,6 +327,10 @@ fun PluginDetailScreen(
                             .padding(bottom = 6.dp)
                     )
                 }
+                InfoLine(
+                    "User-Agent",
+                    UserAgents.label(login.ua ?: plugin.ua)
+                )
                 Line()
             }
 

@@ -36,10 +36,6 @@ object PluginEngine {
     /** 一次扇出最多展开多少个文件。 */
     private const val MAX_LOOP_ITEMS = 60
 
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0 Mobile Safari/537.36"
-
     data class Match(val plugin: Plugin, val groups: List<String>)
 
     /**
@@ -91,8 +87,10 @@ object PluginEngine {
         config: Map<String, String> = emptyMap(),
         /** 已保存的登录态：域名 → cookie。解析时先灌进会话。 */
         seed: Map<String, Map<String, String>> = emptyMap(),
+        /** 插件声明的 UA（已解析成实际字符串）；null = 用默认手机 UA。 */
+        ua: String? = null,
     ): List<ResolvedFile> = withContext(Dispatchers.IO) {
-        val run = Run(match.groups, match.plugin.steps, originalUrl, config, seed)
+        val run = Run(match.groups, match.plugin.steps, originalUrl, config, seed, ua)
         runCatching { run.execute() }.getOrDefault(emptyList())
     }
 
@@ -103,9 +101,12 @@ object PluginEngine {
     suspend fun loginForm(
         login: Plugin.Login,
         values: Map<String, String>,
+        /** 登录请求用哪个 UA（登录自己的优先，没有就继承插件的）。 */
+        ua: String? = null,
     ): Result<Map<String, Map<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
-            Run(emptyList(), emptyList(), login.url, emptyMap(), emptyMap()).formLogin(login, values)
+            Run(emptyList(), emptyList(), login.url, emptyMap(), emptyMap(), ua)
+                .formLogin(login, values)
         }.getOrElse { Result.failure(it) }
     }
 
@@ -117,6 +118,7 @@ object PluginEngine {
         private val originalUrl: String,
         private val config: Map<String, String>,
         seed: Map<String, Map<String, String>>,
+        private val ua: String? = null,
     ) {
         private val session = Session(seed)
         private val results = mutableListOf<ResolvedFile>()
@@ -131,7 +133,7 @@ object PluginEngine {
             // 没有扇出：最后一个标量结果就是唯一地址
             if (results.isEmpty()) {
                 if (!last.startsWith("http", true)) return emptyList()
-                results += ResolvedFile(guessName(last), last, null, session.headersFor(last))
+                results += ResolvedFile(guessName(last), last, null, downloadHeaders(last))
             }
             return results
         }
@@ -197,7 +199,7 @@ object PluginEngine {
                     name = name,
                     url = url,
                     size = item["size"]?.trim()?.toLongOrNull(),
-                    headers = session.headersFor(url),
+                    headers = downloadHeaders(url),
                 )
             }
             return true
@@ -246,7 +248,7 @@ object PluginEngine {
                 conn.instanceFollowRedirects = false
                 conn.connectTimeout = TIMEOUT_MS
                 conn.readTimeout = TIMEOUT_MS
-                conn.setRequestProperty("User-Agent", UA)
+                conn.setRequestProperty("User-Agent", ua ?: UserAgents.MOBILE)
                 conn.setRequestProperty("Accept", "*/*")
                 if (!hasHeader(headers, "Referer")) {
                     session.referer?.let { conn.setRequestProperty("Referer", it) }
@@ -324,6 +326,12 @@ object PluginEngine {
             }
             return sb.toString()
         }
+
+        /** 下载这条直链时要带的头。声明了 UA 就一起带上——网盘直链常校验 UA。 */
+        private fun downloadHeaders(url: String): Map<String, String> =
+            session.headersFor(url) + listOfNotNull(
+                ua?.let { "User-Agent" to it }
+            ).toMap()
 
         private fun hasHeader(headers: Map<String, String>, name: String): Boolean =
             headers.keys.any { it.equals(name, true) }
