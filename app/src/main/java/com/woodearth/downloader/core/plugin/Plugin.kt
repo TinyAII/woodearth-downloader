@@ -142,11 +142,41 @@ data class Plugin(
          */
         val script: String? = null,
         /**
-         * 不许停留的地址片段。命中就拦下来，退回登录页。
-         * 有些站点一看有 cookie 就跳去"已登录"页面，而那个页面在 WebView 里渲染不出来。
+         * 页面跳到某地址时怎么办。App 只负责"告诉你跳了"，怎么办由插件写在规则里。
+         * 按顺序匹配，第一条命中生效；都不命中就正常加载。
          */
-        val block: List<String> = emptyList(),
+        val onNavigate: List<NavRule> = emptyList(),
     ) {
+
+    /**
+     * 一条导航规则：地址里含 [match] 就依次执行 [actions]。
+     *
+     * 每个动作都是原子的，App 不会替你多做一步：
+     * 收了会话不等于关页面，关页面也不等于收会话。
+     */
+    data class NavRule(
+        val match: String,
+        val actions: List<Action>,
+        /** [Action.SCRIPT] 用。 */
+        val script: String? = null,
+    ) {
+        enum class Action {
+            /** 把当前页面的 cookie 收进插件会话。不关页面。 */
+            HARVEST,
+
+            /** 关掉登录页。不收会话。 */
+            CLOSE,
+
+            /** 退回登录页 */
+            BACK,
+
+            /** 在页面里执行一段 JS */
+            SCRIPT,
+
+            /** 什么都不做，让它正常加载 */
+            IGNORE,
+        }
+    }
         enum class Type { WEB, FORM }
 
         data class Field(
@@ -385,10 +415,45 @@ data class Plugin(
                 ua = l.optString("ua").takeIf { it.isNotBlank() },
                 fresh = l.optBoolean("fresh", false),
                 script = l.optString("script").takeIf { it.isNotBlank() },
-                block = l.optJSONArray("block")?.let { arr ->
-                    (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+                onNavigate = l.optJSONArray("onNavigate")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i ->
+                        val r = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val m = r.optString("match").trim()
+                        if (m.isBlank()) return@mapNotNull null
+                        Login.NavRule(
+                            match = m,
+                            actions = parseActions(r),
+                            script = r.optString("script").takeIf { it.isNotBlank() },
+                        )
+                    }
                 } ?: emptyList(),
             )
+        }
+
+        /**
+         * 动作表。优先读 `actions` 数组；
+         * 兼容老写法的单数 `action`（`done` 等价于先收会话再关页面）。
+         */
+        private fun parseActions(r: JSONObject): List<Login.NavRule.Action> {
+            val arr = r.optJSONArray("actions")
+            val raw: List<String> = if (arr != null) {
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            } else {
+                listOf(r.optString("action", "ignore")).filter { it.isNotBlank() }
+            }
+            val out = raw.mapNotNull { name ->
+                when (name.trim().lowercase()) {
+                    "done" -> null // 单独处理，会展开成两个动作
+                    else -> runCatching {
+                        Login.NavRule.Action.valueOf(name.trim().uppercase())
+                    }.getOrNull()
+                }
+            }.toMutableList()
+            if (raw.any { it.trim().equals("done", true) }) {
+                out.add(0, Login.NavRule.Action.HARVEST)
+                out.add(1, Login.NavRule.Action.CLOSE)
+            }
+            return out.ifEmpty { listOf(Login.NavRule.Action.IGNORE) }
         }
 
         private fun parseStep(s: JSONObject): Step? {
@@ -526,8 +591,16 @@ data class Plugin(
             l.ua?.let { put("ua", it) }
             if (l.fresh) put("fresh", true)
             l.script?.let { put("script", it) }
-            if (l.block.isNotEmpty()) {
-                put("block", JSONArray().apply { l.block.forEach { put(it) } })
+            if (l.onNavigate.isNotEmpty()) {
+                put("onNavigate", JSONArray().apply {
+                    l.onNavigate.forEach { r ->
+                        put(JSONObject().apply {
+                            put("match", r.match)
+                            put("actions", JSONArray().apply { r.actions.forEach { put(it.name.lowercase()) } })
+                            r.script?.let { put("script", it) }
+                        })
+                    }
+                })
             }
         }
 

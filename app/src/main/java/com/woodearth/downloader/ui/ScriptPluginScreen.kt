@@ -94,10 +94,15 @@ fun ScriptPluginScreen(plugin: Plugin) {
                     toast = { msg ->
                         post { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() }
                     },
-                    openLogin = { url, domains, fresh, script, block, answer ->
+                    openLogin = { url, domains, fresh, script, nav, answer ->
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            loginAsk = LoginAsk(url, domains, fresh, script, block, answer)
+                            loginAsk = LoginAsk(url, domains, fresh, script, nav, answer)
                         }
+                    },
+                    currentLogin = { loginAsk },
+                    evalJs = { js -> post { evaluateJavascript(js, null) } },
+                    closeLogin = {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { loginAsk = null }
                     },
                 )
                 addJavascriptInterface(bridge, "Native")
@@ -124,7 +129,7 @@ fun ScriptPluginScreen(plugin: Plugin) {
         Dialog(
             onDismissRequest = {
                 loginAsk = null
-                ask.answer(false)
+                ask.finish()
             },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
@@ -139,15 +144,21 @@ fun ScriptPluginScreen(plugin: Plugin) {
                     userAgent = PluginManager.loginUserAgent(plugin),
                     fresh = ask.fresh,
                     script = ask.script,
-                    block = ask.block,
+                    // 收到会话就存下来，但**不关页面**：关不关是插件的决定
                     onDone = { cookies ->
                         PluginManager.saveSession(plugin.id, cookies)
-                        loginAsk = null
-                        ask.answer(true)
+                        ask.harvested = true
                     },
                     onBack = {
                         loginAsk = null
-                        ask.answer(false)
+                        ask.finish()
+                    },
+                    // 页面跳到哪了 —— 只上报事实，怎么办由插件决定
+                    onNavigateEvent = { url -> ask.onNavigate(url) },
+                    // 让桥那边能"完成"和"执行脚本"：这两件事由插件触发
+                    attach = { harvest, runScript ->
+                        ask.harvest = harvest
+                        ask.runScript = runScript
                     }
                 )
             }
@@ -155,15 +166,37 @@ fun ScriptPluginScreen(plugin: Plugin) {
     }
 }
 
-/** 一次挂起的登录：JS 那边等着这个 answer。 */
+/**
+ * 一次挂起的登录。App 只做三件事：把页面跳转报给插件、按插件要求收会话、关闭。
+ * 什么时候算登录成功、跳走了要不要退回，全由插件决定。
+ */
 private class LoginAsk(
     val url: String,
     val domains: List<String>,
     val fresh: Boolean,
     val script: String?,
-    val block: List<String>,
+    /** 插件页面的导航回调（推给 JS）。 */
+    val onNavigate: (String) -> Unit,
+    /** 结果回调：true = 有会话，false = 取消。 */
     val answer: (Boolean) -> Unit,
-)
+) {
+    /** 由 LoginWebScreen 注入：收 cookie 并回传。 */
+    var harvest: (() -> Boolean)? = null
+
+    /** 由 LoginWebScreen 注入：在当前页面执行 JS。 */
+    var runScript: ((String) -> Unit)? = null
+
+    /** 插件有没有真的收到会话。只有收到 cookie 才算，App 不代填。 */
+    var harvested = false
+
+    private var finished = false
+
+    fun finish() {
+        if (finished) return
+        finished = true
+        answer(harvested)
+    }
+}
 
 /** 只认 `https://wd.local/`，其余一律放行/拦截交给 WebView 自己（外网请求不会命中这里）。 */
 private fun serveLocal(root: File, entry: String, rawUrl: String): WebResourceResponse? {
@@ -218,8 +251,14 @@ private class Bridge(
     private val scope: CoroutineScope,
     private val deliver: (String, String) -> Unit,
     private val toast: (String) -> Unit,
-    /** url / domains / 干净会话 / 注入脚本 / 拦截片段 / 用户是否登录成功 */
-    private val openLogin: (String, List<String>, Boolean, String?, List<String>, (Boolean) -> Unit) -> Unit,
+    /** url / domains / 干净会话 / 注入脚本 / 导航回调 / 结果回调 */
+    private val openLogin: (String, List<String>, Boolean, String?, (String) -> Unit, (Boolean) -> Unit) -> Unit,
+    /** 当前打开的登录会话（给 done / close / script 用）。 */
+    private val currentLogin: () -> LoginAsk?,
+    /** 往插件页面里执行一段 JS（推导航事件用）。 */
+    private val evalJs: (String) -> Unit,
+    /** 关掉登录页（插件主动 close / done 时）。 */
+    private val closeLogin: () -> Unit,
 ) {
     private val permissions = plugin.permissions.map { it.trim().lowercase() }
 
@@ -318,12 +357,45 @@ private class Bridge(
         } ?: plugin.login?.domains ?: emptyList()
         val fresh = opts?.optBoolean("fresh", false) ?: plugin.login?.fresh ?: false
         val script = opts?.optString("script")?.takeIf { it.isNotBlank() } ?: plugin.login?.script
-        val block = opts?.optJSONArray("block")?.let { arr ->
-            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
-        } ?: plugin.login?.block ?: emptyList()
-        openLogin(url, domains, fresh, script, block) { ok ->
+        openLogin(url, domains, fresh, script, { target -> pushNavigate(target) }) { ok ->
             deliver(id, if (ok) "{\"ok\":true}" else err("已取消登录"))
         }
+    }
+
+    /** 收会话：把当前页面的 cookie 存进插件会话。**不关页面**。 */
+    @JavascriptInterface
+    fun loginHarvest(id: String) {
+        if (!permissions.contains("login")) {
+            deliver(id, err("插件没有声明 login 权限"))
+            return
+        }
+        val got = currentLogin()?.harvest?.invoke() ?: false
+        if (!got) {
+            deliver(id, err("页面上还没拿到 cookie"))
+            return
+        }
+        deliver(id, "{\"ok\":true}")
+    }
+
+    /** 关页面。收没收会话由插件自己负责，App 不代做。 */
+    @JavascriptInterface
+    fun loginClose(id: String) {
+        currentLogin()?.finish()
+        closeLogin()
+        deliver(id, "{\"ok\":true}")
+    }
+
+    @JavascriptInterface
+    fun loginScript(id: String, optsJson: String) {
+        val js = runCatching { JSONObject(optsJson).optString("js") }.getOrDefault("")
+        if (js.isBlank()) return deliver(id, err("脚本为空"))
+        currentLogin()?.runScript?.let { run -> run(js) }
+        deliver(id, "{\"ok\":true}")
+    }
+
+    /** 把导航地址推给插件页面（window.__wd.loginNav(url)）。 */
+    private fun pushNavigate(url: String) {
+        evalJs("window.__wd&&window.__wd.loginNav(" + JSONObject.quote(url) + ")")
     }
 
     /**
@@ -436,10 +508,16 @@ private const val BRIDGE_SHIM = """
       catch(e) { delete pending[id]; reject(e); }
     });
   }
+  var loginNav = null;
+  window.__wd.loginNav = function(url){ try { loginNav && loginNav(url); } catch(e) {} };
   window.wd = {
     request: function(o){ return call('request', o); },
     login: {
-      open: function(o){ return call('login', o); }
+      open: function(o){ return call('login', o); },
+      onNavigate: function(cb){ loginNav = cb; },
+      harvest: function(){ return call('loginHarvest', {}); },
+      close: function(){ return call('loginClose', {}); },
+      script: function(js){ return call('loginScript', { js: String(js) }); }
     },
     download: function(o){ return call('download', o); },
     session: {

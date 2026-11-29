@@ -58,8 +58,12 @@ fun LoginWebScreen(
     fresh: Boolean = false,
     /** 加载完执行的一段 JS（点开登录弹层、关遮罩）。不传就用 plugin.json 里的 login.script。 */
     script: String? = login.script,
-    /** 不许停留的地址片段，命中就退回登录页。 */
-    block: List<String> = login.block,
+    /** 导航规则（插件声明的数据）。App 只按规则做事，不自己判断。 */
+    rules: List<Plugin.Login.NavRule> = login.onNavigate,
+    /** 每次导航都把地址报给调用方（代码插件拿它做策略）。 */
+    onNavigateEvent: ((String) -> Unit)? = null,
+    /** 把「收会话」和「执行脚本」两个动作交给调用方，让插件能远程触发。 */
+    attach: ((() -> Boolean, (String) -> Unit) -> Unit)? = null,
     /** 登录页要用的 UA。网盘的扫码入口经常只在桌面 UA 下出现。 */
     userAgent: String,
     onDone: (Map<String, Map<String, String>>) -> Unit,
@@ -75,13 +79,15 @@ fun LoginWebScreen(
 
     BackHandler { onBack() }
 
-    fun harvest() {
+    // 返回 true 表示确实收到了登录态；false 表示页面上还没有，调用方据此回错误
+    fun harvest(): Boolean {
         val cookies = harvestCookies(login)
         if (cookies.isEmpty()) {
             hint = "还没拿到登录态：页面上没登录成功？"
-        } else {
-            onDone(cookies)
+            return false
         }
+        onDone(cookies)
+        return true
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -241,7 +247,39 @@ fun LoginWebScreen(
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-                    val blocked: (String) -> Boolean = { target -> block.blocks(target) }
+                    // 页面要跳去 target 时：把事实报出去，再按插件写的规则办。
+                    // 返回 true 表示"这次导航我处理了，别再加载"。
+                    val onNavigateTo: (WebView, String) -> Boolean = { wv, target ->
+                        onNavigateEvent?.invoke(target)
+                        val rule = rules.firstOrNull { target.contains(it.match, ignoreCase = true) }
+                        var stop = false
+                        rule?.actions?.forEach { action ->
+                            when (action) {
+                                Plugin.Login.NavRule.Action.HARVEST -> {
+                                    harvest()
+                                    stop = true
+                                }
+
+                                // 关页面是插件的决定，这里只是执行
+                                Plugin.Login.NavRule.Action.CLOSE -> {
+                                    onBack()
+                                    stop = true
+                                }
+
+                                Plugin.Login.NavRule.Action.BACK -> {
+                                    wv.loadUrl(login.url)
+                                    stop = true
+                                }
+
+                                Plugin.Login.NavRule.Action.SCRIPT -> {
+                                    rule.script?.let { js -> wv.evaluateJavascript(js, null) }
+                                }
+
+                                Plugin.Login.NavRule.Action.IGNORE -> Unit
+                            }
+                        }
+                        stop
+                    }
 
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -276,21 +314,14 @@ fun LoginWebScreen(
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: android.webkit.WebResourceRequest?,
-                        ): Boolean {
-                            val target = request?.url?.toString().orEmpty()
-                            if (blocked(target)) {
-                                view?.loadUrl(login.url)
-                                return true
-                            }
-                            return false
-                        }
+                        ): Boolean = view?.let { onNavigateTo(it, request?.url?.toString().orEmpty()) } ?: false
 
                         // SPA 改 hash 不触发上面的回调，只有这个能收到
                         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                             super.doUpdateVisitedHistory(view, url, isReload)
                             val target = url.orEmpty()
-                            if (blocked(target) && !target.equals(login.url, true)) {
-                                view?.loadUrl(login.url)
+                            if (view != null && !target.equals(login.url, true)) {
+                                onNavigateTo(view, target)
                             }
                         }
 
@@ -334,6 +365,8 @@ fun LoginWebScreen(
                         }
                     }
                     webView = this
+                    // 把两个动作交出去：插件调 wd.login.done() / wd.login.script() 时用
+                    attach?.invoke({ harvest() }, { js -> post { evaluateJavascript(js, null) } })
                     // 只在插件要求 fresh 时清：有些站点看见 cookie 就跳去已登录页面，
                     // 那种页面渲染不出来就成了白屏。App 不替插件做主，默认保持原样。
                     if (fresh) {
@@ -349,16 +382,6 @@ fun LoginWebScreen(
         )
     }
 }
-
-/**
- * 命中 login.block 里的片段就算越界。
- *
- * 为什么需要：有些站点（夸克）带着 cookie 打开首页会直接跳到文件列表，
- * 而那个桌面版页面在手机 WebView 里整页渲染不出来。拦下来退回登录页，
- * 比清 cookie 温和——会话留着，只是不去那个页面。
- */
-private fun List<String>.blocks(url: String): Boolean =
-    isNotEmpty() && any { it.isNotBlank() && url.contains(it, ignoreCase = true) }
 
 /**
  * 从 WebView 的 cookie 桶里收 cookie。

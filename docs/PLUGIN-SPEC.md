@@ -150,13 +150,25 @@ wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
 
 | 做法 | 适用 | 手段 |
 |---|---|---|
-| **① 打开网页登录** | 站点有能用的登录页 | `login.url` + 必要时 `script` / `block` |
+| **① 打开网页登录** | 站点有能用的登录页 | `login.url` + `onNavigate` 规则 / JS 事件 |
 | **② 自己走 API 登录** | 有扫码/账号接口，或页面在 WebView 里就是渲染不出来 | `wd.request` + `wd.session.setCookies` |
 | **③ 清会话兜底** | 前两条都不灵 | `fresh: true` |
 
-### ① 网页登录：`url` / `script` / `block`
+### 分工（重要）
+
+**App 不认识任何站点。** 它只做两件事：
+
+1. **报事实**：页面要跳到哪了、加载完了
+2. **给动作**：收会话并关闭、退回上一页、在页面里执行脚本
+
+**什么时候算登录成功、跳到某个地址该不该退、页面什么时候收掉——这些是站点知识，只有插件知道。**
+所以 App 里没有任何 `if (url.contains("/list"))` 这种判断，也不会因为"看着像登录成功"就自己关页面，全部由插件点名。
+
+### ① 网页登录
 
 **`url` 必须是"在这里能完成登录"的页面。**
+
+#### 声明式插件：用 `onNavigate` 规则
 
 ```json
 "login": {
@@ -165,22 +177,61 @@ wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
   "domains": ["example.com"],
 
   "script": "document.querySelector('.login-entry')?.click()",
-  "block": ["/list", "/drive"]
+
+  "onNavigate": [
+    { "match": "/list", "actions": ["harvest", "close"] },
+    { "match": "/pay",  "actions": ["back"] },
+    { "match": "/download-app", "actions": ["script"],
+      "script": "document.querySelector('.close')?.click()" }
+  ]
 }
 ```
 
-- **`script`**：页面加载完执行一次。用来点开登录弹层、关掉"下载 App"的遮罩、预填账号。**这是你唯一能在别人页面里动手的地方**，写清楚的注释说明它做了什么。
-- **`block`**：不许停留的地址片段（子串匹配，不区分大小写）。命中就退回 `url`。专治"一看有 cookie 就跳去已登录页面、而那页面渲染不出来"的站点。
+按顺序匹配，**第一条命中生效**，都不命中就正常加载。`match` 是子串匹配（忽略大小写）。
 
-代码插件也能现给：
+**`actions` 是动作表，每个动作都独立，App 不会替你做下一步：**
+
+| `action` | 含义 |
+|---|---|
+| `harvest` | 把当前页面的 cookie 收进会话。**不关页面** |
+| `close` | 关掉登录页。**不收会话** |
+| `back` | 退回 `login.url` |
+| `script` | 在页面里执行 `script`（执行后页面继续加载） |
+| `ignore` | 什么都不做 |
+
+想"登录成功就收会话并关页"，就两个都写上：`["harvest", "close"]`。
+只写 `harvest`，页面会留着，用户可以继续操作；只写 `close`，那就什么都不存直接关。
+
+> 夸克这类站点：扫码确认后会跳 `/list`，规则写 `["harvest","close"]` 就能自动结束登录，不用等用户点「完成」。
+
+#### 代码插件：用事件
 
 ```js
+// 页面跳到哪 = 事实；收不收、关不关 = 你自己决定
+wd.login.onNavigate(async (url) => {
+  if (url.includes('/list')) {
+    await wd.login.harvest();      // 只收会话
+    wd.login.close();              // 关页面（不想关就留着）
+  }
+  if (url.includes('/pay')) wd.login.close();   // 直接放弃
+  if (url.includes('/download-app')) {
+    wd.login.script("document.querySelector('.close')?.click()");
+  }
+});
+
 await wd.login.open({
   url: 'https://pan.example.com/',
-  script: "document.querySelector('.login-entry').click()",
-  block: ['/list'],
+  script: "document.querySelector('.login-entry')?.click()",       // 加载完执行一次
 });
 ```
+
+| API | 作用 |
+|---|---|
+| `wd.login.open({url, script, fresh, domains})` | 打开登录页，**关闭时** resolve（`ok` = 是否收到会话） |
+| `wd.login.onNavigate(cb)` | 页面每次跳转回调一次，参数是地址 |
+| `wd.login.harvest()` | 收会话并保存。**不关页面**；没拿到 cookie 会 reject |
+| `wd.login.close()` | 关掉登录页。**不收会话** |
+| `wd.login.script(js)` | 在当前登录页执行一段 JS |
 
 ### ② 自己走 API 登录（完全不用网页）
 
@@ -221,7 +272,7 @@ await wd.session.clear();
 
 打开登录页前清掉 WebView 的 cookie，强制从"没登录"开始。
 
-**这是最后的手段**：它碰到的是站点行为（跳去已登录页），治不了站点本身。优先用 `block`——那个只拦跳转，会话还能保留。
+**这是最后的手段**：它碰到的是站点行为（跳去已登录页），治不了站点本身。优先用 `onNavigate` 的 `back` / `done` 规则——那个只处理跳转，会话还能保留。
 
 ---
 
@@ -259,7 +310,7 @@ await wd.session.clear();
 |---|---|
 | 插件导入了但列表里没有 | 导入时的错误提示；`id` 是不是被判重复 |
 | 打开插件页一片空白 | 页面里 `wd.log()` 有没有输出；`adb logcat -s PluginJS/` |
-| 登录页空白 | 换「手机版」或「浏览器」按钮试；站点是否只给桌面版；用 `block` 拦跳转；再不行走 API 登录 |
+| 登录页空白 | 换「手机版」或「浏览器」按钮试；站点是否只给桌面版；用 `onNavigate` 规则处理跳转；再不行走 API 登录 |
 | 请求 401 | 没登录 / 会话过期 / 该站点要 PC UA |
 | 下载 403 | 直链要 Cookie 或 Referer，`wd.download` 已自动带 Cookie，Referer 要自己给 |
 
