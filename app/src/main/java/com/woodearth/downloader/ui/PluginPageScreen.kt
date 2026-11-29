@@ -66,8 +66,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun PluginPageScreen(
     plugin: Plugin,
-    onBack: () -> Unit,
-    onDetail: () -> Unit,
+    /** 独立打开时传返回；嵌在工作台里传 null，顶栏由工作台自己画。 */
+    onBack: (() -> Unit)? = null,
+    onDetail: (() -> Unit)? = null,
 ) {
     val page = plugin.page ?: Plugin.Page.DEFAULT
     val context = LocalContext.current
@@ -150,45 +151,49 @@ fun PluginPageScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // 顶栏
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+        // 顶栏只在独立打开时画；嵌在工作台里用工作台那条
+        if (onBack != null) {
+            Row(
                 Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(CardBg)
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = TextMain,
-                    modifier = Modifier.size(19.dp)
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(CardBg)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = TextMain,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = page.title.ifBlank { plugin.name },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = page.title.ifBlank { plugin.name },
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextMain,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onDetail() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                Text("详情", fontSize = 12.sp, color = TextSub)
+                if (onDetail != null) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onDetail() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Text("详情", fontSize = 12.sp, color = TextSub)
+                    }
+                }
             }
         }
 
@@ -219,7 +224,7 @@ fun PluginPageScreen(
                         fontWeight = FontWeight.Medium,
                         color = Accent,
                         modifier = Modifier
-                            .clickable { onDetail() }
+                            .clickable(enabled = onDetail != null) { onDetail?.invoke() }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }

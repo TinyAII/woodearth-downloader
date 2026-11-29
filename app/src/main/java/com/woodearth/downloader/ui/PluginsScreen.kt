@@ -87,26 +87,11 @@ fun PluginsScreen() {
     var pendingDelete by remember { mutableStateOf<Plugin?>(null) }
     var detail by remember { mutableStateOf<Plugin?>(null) }
     var webPlugin by remember { mutableStateOf<Plugin?>(null) }
-    var pagePlugin by remember { mutableStateOf<Plugin?>(null) }
 
     // 内嵌网页优先：它要占满整屏
     val web = webPlugin
     if (web != null) {
         WebPluginScreen(plugin = web, onBack = { webPlugin = null })
-        return
-    }
-
-    // 规则型插件的操作页
-    val paged = pagePlugin
-    if (paged != null) {
-        PluginPageScreen(
-            plugin = paged,
-            onBack = { pagePlugin = null },
-            onDetail = {
-                pagePlugin = null
-                detail = paged
-            }
-        )
         return
     }
 
@@ -236,14 +221,8 @@ fun PluginsScreen() {
                     PluginRow(
                         plugin = plugin,
                         isLast = index == plugins.lastIndex,
-                        // 网页型直接开网页；规则型进它的操作页面（详情从页面右上角进）
-                        onOpen = {
-                            if (plugin.type == Plugin.Type.WEB) {
-                                webPlugin = plugin
-                            } else {
-                                pagePlugin = plugin
-                            }
-                        },
+                        // 「管理」管的是配置：点进去看详情（用插件去工作台）
+                        onOpen = { detail = plugin },
                         onToggle = { PluginManager.setEnabled(plugin.id, it) }
                     )
                 }

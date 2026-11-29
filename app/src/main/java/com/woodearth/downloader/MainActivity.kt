@@ -197,7 +197,15 @@ private fun AppRoot(initialTab: Int = 0) {
                     .padding(inner)
             ) {
                 when (tab) {
-                    0 -> PluginWorkspaceScreen(onManagePlugins = { tab = 2 })
+                    0 -> PluginWorkspaceScreen(
+                        onManagePlugins = { tab = 2 },
+                        // 工作台只管用；配置在「管理」里，切过去并打开详情
+                        onOpenDetail = { plugin ->
+                            LaunchIntake.pluginDetail.value = plugin.id
+                            tab = 2
+                        }
+                    )
+
                     1 -> DownloadsScreen()
                     2 -> PluginsScreen()
                     else -> SettingsScreen()

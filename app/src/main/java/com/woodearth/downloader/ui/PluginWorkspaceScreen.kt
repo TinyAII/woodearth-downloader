@@ -47,7 +47,11 @@ import com.woodearth.downloader.core.plugin.PluginManager
  * 这样遮罩才能连底部导航栏一起盖住（内嵌在这里只能盖住内容区）。
  */
 @Composable
-fun PluginWorkspaceScreen(onManagePlugins: () -> Unit = {}) {
+fun PluginWorkspaceScreen(
+    onManagePlugins: () -> Unit = {},
+    /** 切到「管理」并打开这个插件的详情（登录、导入导出都在那儿）。 */
+    onOpenDetail: (Plugin) -> Unit = {},
+) {
     val plugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val enabled = plugins.filter { it.enabled }
 
@@ -104,6 +108,16 @@ fun PluginWorkspaceScreen(onManagePlugins: () -> Unit = {}) {
                     )
                 }
             }
+            if (current != null) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenDetail(current) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("详情", fontSize = 12.sp, color = TextSub)
+                }
+            }
         }
 
         Box(
@@ -121,7 +135,7 @@ fun PluginWorkspaceScreen(onManagePlugins: () -> Unit = {}) {
             when {
                 current == null -> NoPluginHint(onManagePlugins)
                 current.type == Plugin.Type.WEB -> key(current.id) { WebContent(current) }
-                else -> RulePluginHint(current)
+                else -> key(current.id) { PluginPageScreen(plugin = current) }
             }
         }
     }
@@ -165,59 +179,3 @@ private fun NoPluginHint(onManagePlugins: () -> Unit) {
     }
 }
 
-@Composable
-private fun RulePluginHint(plugin: Plugin) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Accent.copy(alpha = 0.1f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Link,
-                contentDescription = null,
-                tint = Accent,
-                modifier = Modifier.size(27.dp)
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = plugin.name,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = TextMain
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "规则型插件没有自己的页面。\n在「下载」页粘贴匹配的链接，会自动经过它解析。",
-            fontSize = 11.sp,
-            color = TextSub,
-            lineHeight = 17.sp,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(14.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardBg)
-                .padding(12.dp)
-        ) {
-            Text(
-                text = plugin.match,
-                fontSize = 10.sp,
-                color = TextSub,
-                fontFamily = FontFamily.Monospace,
-                lineHeight = 16.sp
-            )
-        }
-    }
-}
