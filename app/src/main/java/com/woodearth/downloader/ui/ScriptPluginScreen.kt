@@ -1,3 +1,5 @@
+@file:Suppress("UNUSED_PARAMETER")
+
 package com.woodearth.downloader.ui
 
 import android.annotation.SuppressLint
@@ -246,6 +248,13 @@ private fun serveLocal(root: File, entry: String, rawUrl: String): WebResourceRe
  * 桥。JS 侧拿到的是 Promise，原生侧做完再回调 `window.__wd.done(id, json)`。
  * 所有能力都要插件在 `permissions` 里声明，没声明直接拒绝。
  */
+/**
+ * JS 桥。
+ *
+ * 铁律：这里的每个 @JavascriptInterface 方法都必须是 `(id: String, optsJson: String)` 两个参数。
+ * JS 侧的 call() 永远传两个参数，少一个就 NoSuchMethod，能力直接失效（踩过一次）。
+ * 只有 [toast] / [log] 例外，它们是垫片里直接调的。
+ */
 private class Bridge(
     private val plugin: Plugin,
     private val scope: CoroutineScope,
@@ -364,7 +373,7 @@ private class Bridge(
 
     /** 收会话：把当前页面的 cookie 存进插件会话。**不关页面**。 */
     @JavascriptInterface
-    fun loginHarvest(id: String) {
+    fun loginHarvest(id: String, optsJson: String) {
         if (!permissions.contains("login")) {
             deliver(id, err("插件没有声明 login 权限"))
             return
@@ -379,7 +388,7 @@ private class Bridge(
 
     /** 关页面。收没收会话由插件自己负责，App 不代做。 */
     @JavascriptInterface
-    fun loginClose(id: String) {
+    fun loginClose(id: String, optsJson: String) {
         currentLogin()?.finish()
         closeLogin()
         deliver(id, "{\"ok\":true}")
@@ -436,7 +445,7 @@ private class Bridge(
 
     /** 读回当前会话里存的 cookie。 */
     @JavascriptInterface
-    fun sessionGet(id: String) {
+    fun sessionGet(id: String, optsJson: String) {
         if (!permissions.contains("session")) {
             deliver(id, err("插件没有声明 session 权限"))
             return
@@ -452,7 +461,7 @@ private class Bridge(
      * 默认不动会话；插件要"干净地重新登录"时自己调。
      */
     @JavascriptInterface
-    fun sessionClear(id: String) {
+    fun sessionClear(id: String, optsJson: String) {
         scope.launch {
             runCatching { PluginManager.clearSession(plugin.id) }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
