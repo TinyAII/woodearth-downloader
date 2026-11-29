@@ -41,26 +41,56 @@ object PluginManager {
 
     /** 导入一段插件 JSON 文本。格式/正则有问题会返回明确的错误说明。 */
     fun import(text: String): Result<Plugin> {
-        val d = dir ?: return Result.failure(IllegalStateException("插件目录未初始化"))
         val obj = runCatching { JSONObject(text) }
             .getOrElse { return Result.failure(IllegalArgumentException("不是合法的 JSON：${it.message}")) }
         val plugin = Plugin.fromJson(obj)
             ?: return Result.failure(IllegalArgumentException("缺少必填字段（id / match / steps）"))
-        try {
-            Regex(plugin.match)
-        } catch (e: Exception) {
-            return Result.failure(IllegalArgumentException("match 正则无效：${e.message}"))
+        return validate(plugin).mapCatching { persist(it, null) }
+    }
+
+    /** 导入一个插件包（.wdplugin）。包里的 icon.png 一并落盘。 */
+    fun import(pack: PluginPack.Package): Result<Plugin> {
+        val plugin = pack.plugin
+        return validate(plugin).mapCatching { persist(it, pack.icon) }
+    }
+
+    /** 只做校验，不落盘。规则型和网页型的必填项不一样，分开判。 */
+    private fun validate(plugin: Plugin): Result<Plugin> {
+        if (plugin.id.isBlank()) {
+            return Result.failure(IllegalArgumentException("插件缺少 id"))
         }
-        if (plugin.steps.isEmpty()) {
-            return Result.failure(IllegalArgumentException("steps 不能为空"))
+        if (plugin.type == Plugin.Type.WEB) {
+            if (plugin.webUrl.isNullOrBlank()) {
+                return Result.failure(IllegalArgumentException("网页型插件必须有 web.url"))
+            }
+        } else {
+            // 只有规则型才必须有 steps。网页型插件的 steps 本来就是空的，
+            // 之前这里不分类型一律卡掉，导致「网页型插件导出的 JSON 再也导不回来」。
+            if (plugin.steps.isEmpty()) {
+                return Result.failure(IllegalArgumentException("规则型插件的 steps 不能为空"))
+            }
+            try {
+                Regex(plugin.match)
+            } catch (e: Exception) {
+                return Result.failure(IllegalArgumentException("match 正则无效：${e.message}"))
+            }
         }
-        runCatching {
-            File(d, "${plugin.id}.json").writeText(Plugin.toJson(plugin).toString(2))
-        }.onFailure {
-            return Result.failure(IOException("写入失败：${it.message}"))
+        return Result.success(plugin)
+    }
+
+    /** 写进 `filesDir/plugins/`：一个 `<id>.json`，有图标时再加一个 `<id>.icon.png`。 */
+    private fun persist(plugin: Plugin, icon: ByteArray?): Plugin {
+        val d = dir ?: throw IllegalStateException("插件目录未初始化")
+        File(d, "${plugin.id}.json").writeText(Plugin.toJson(plugin).toString(2))
+        val iconFile = File(d, "${plugin.id}.icon.png")
+        if (icon == null || icon.isEmpty()) {
+            // 重新导入一个没图标的版本时，别留着上一版的旧图标
+            if (iconFile.exists()) iconFile.delete()
+        } else {
+            iconFile.writeBytes(icon)
         }
         reload()
-        return Result.success(plugin)
+        return plugin
     }
 
     fun setEnabled(id: String, enabled: Boolean) {
@@ -75,6 +105,7 @@ object PluginManager {
     fun delete(id: String) {
         val d = dir ?: return
         File(d, "$id.json").delete()
+        File(d, "$id.icon.png").delete()
         reload()
     }
 
@@ -82,6 +113,16 @@ object PluginManager {
         val p = _plugins.value.firstOrNull { it.id == id } ?: return null
         return Plugin.toJson(p).toString(2)
     }
+
+    /** 插件的图标文件；没带图标的插件返回 null，界面回落到默认图标。 */
+    fun iconFile(id: String): File? {
+        val d = dir ?: return null
+        return File(d, "$id.icon.png").takeIf { it.exists() && it.length() > 0 }
+    }
+
+    /** 导出用的原始图标字节。 */
+    fun iconBytes(id: String): ByteArray? =
+        runCatching { iconFile(id)?.readBytes() }.getOrNull()
 
     /**
      * 跑一遍插件解析。没匹配或解析失败都返回 null，
@@ -135,5 +176,3 @@ object PluginManager {
     fun webUrlOf(plugin: Plugin): String =
         applyConfig(plugin.webUrl.orEmpty(), loadConfig(plugin))
 }
-
-private typealias IOException = java.io.IOException

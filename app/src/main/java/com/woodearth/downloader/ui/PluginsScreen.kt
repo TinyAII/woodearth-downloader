@@ -67,6 +67,7 @@ import com.woodearth.downloader.LaunchIntake
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginFetcher
 import com.woodearth.downloader.core.plugin.PluginManager
+import com.woodearth.downloader.core.plugin.PluginPack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -277,7 +278,6 @@ private fun PluginRow(
     onOpen: () -> Unit,
     onToggle: (Boolean) -> Unit,
 ) {
-    val web = plugin.type == Plugin.Type.WEB
     Column(
         Modifier
             .fillMaxWidth()
@@ -298,16 +298,10 @@ private fun PluginRow(
             Box(
                 Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (plugin.enabled) Accent.copy(alpha = 0.1f) else Color(0xFFEDEFF3)),
+                    .clip(RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (web) Icons.Rounded.Public else Icons.Rounded.Link,
-                    contentDescription = null,
-                    tint = if (plugin.enabled) Accent else TextSub,
-                    modifier = Modifier.size(20.dp)
-                )
+                PluginIcon(plugin = plugin, size = 40.dp, corner = 12.dp, enabled = plugin.enabled)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -411,6 +405,31 @@ private fun AddPluginSheet(
         }
     }
 
+    // 插件包（.wdplugin）：zip 里含 plugin.json，可能还带图标
+    val packPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            loading = true
+            error = null
+            try {
+                withContext(Dispatchers.IO) {
+                    PluginPack.read(context, uri)
+                        .mapCatching { pack -> PluginManager.import(pack).getOrThrow() }
+                }
+                    .onSuccess { onDismiss() }
+                    .onFailure { error = it.message ?: "插件包无法识别" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "读取插件包失败"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
     fun install(repo: String) {
         val raw = repo.trim()
         if (raw.isEmpty() || loading) return
@@ -457,7 +476,7 @@ private fun AddPluginSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "插件是纯数据的 JSON，不会执行代码。",
+                text = "插件包是 .wdplugin（zip 里装 plugin.json，可带图标），也可以直接粘 JSON。插件不执行任何代码。",
                 fontSize = 12.sp,
                 color = TextSub
             )
@@ -492,6 +511,37 @@ private fun AddPluginSheet(
 
             Spacer(Modifier.height(8.dp))
 
+            // 插件包优先：正常分发都走这个，自己写的 JSON 才走下面那条
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Color.White)
+                    .clickable(enabled = !loading) {
+                        error = null
+                        packPicker.launch(
+                            arrayOf("application/zip", "application/octet-stream", "*/*")
+                        )
+                    }
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "从插件包导入",
+                    fontSize = 13.sp,
+                    color = TextMain,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = ".wdplugin",
+                    fontSize = 12.sp,
+                    color = Accent,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             // 本地文件：白底整行，和上面输入框同一套形状
             Row(
                 Modifier
@@ -506,7 +556,7 @@ private fun AddPluginSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "从本地文件导入",
+                    text = "从 JSON 文件导入",
                     fontSize = 13.sp,
                     color = TextMain,
                     modifier = Modifier.weight(1f)

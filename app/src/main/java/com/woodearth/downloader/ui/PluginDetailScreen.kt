@@ -3,6 +3,8 @@ package com.woodearth.downloader.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
@@ -35,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +53,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginManager
+import com.woodearth.downloader.core.plugin.PluginPack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 行分隔线。全站同一个色值。 */
 private val DetailLine = Color(0xFFE1E5EC)
@@ -71,12 +79,42 @@ fun PluginDetailScreen(
 ) {
     val context = LocalContext.current
     val web = plugin.type == Plugin.Type.WEB
+    val scope = rememberCoroutineScope()
 
-    fun export() {
+    fun copyJson() {
         val text = PluginManager.export(plugin.id) ?: return
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("plugin", text))
         Toast.makeText(context, "插件 JSON 已复制到剪贴板", Toast.LENGTH_SHORT).show()
+    }
+
+    // 导出成插件包：系统「保存到」选目录，落一个 .wdplugin
+    val exportPack = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(PluginPack.MIME)
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("无法写入这个位置")
+                    out.use {
+                        PluginPack.write(
+                            out = it,
+                            plugin = plugin,
+                            icon = PluginManager.iconBytes(plugin.id),
+                            readme = null,
+                        )
+                    }
+                }
+            }
+            Toast.makeText(
+                context,
+                if (result.isSuccess) "插件包已导出"
+                else "导出失败：${result.exceptionOrNull()?.message ?: "未知错误"}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -123,20 +161,7 @@ fun PluginDetailScreen(
 
             // ---- 概要：图标 + 名称 + 类型版本
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (web) Accent.copy(alpha = 0.11f) else Color(0xFFEDEFF3)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (web) Icons.Rounded.Public else Icons.Rounded.Link,
-                        contentDescription = null,
-                        tint = if (web) Accent else TextSub,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                PluginIcon(plugin = plugin, size = 44.dp, corner = 14.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -317,9 +342,18 @@ fun PluginDetailScreen(
 
             // ---- 操作
             PillButton(
-                text = "导出 JSON",
+                text = "导出插件包",
+                icon = Icons.Rounded.IosShare,
+                primary = true,
+                onClick = {
+                    exportPack.launch("${plugin.id}-v${plugin.version}${PluginPack.EXT}")
+                }
+            )
+            Spacer(Modifier.height(10.dp))
+            PillButton(
+                text = "复制 JSON",
                 icon = Icons.Rounded.ContentCopy,
-                onClick = { export() }
+                onClick = { copyJson() }
             )
             Spacer(Modifier.height(10.dp))
             PillButton(

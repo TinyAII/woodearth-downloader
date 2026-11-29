@@ -1,7 +1,12 @@
 package com.woodearth.downloader.ui
 
 import android.os.StatFs
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
@@ -16,7 +21,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,25 +33,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,9 +67,25 @@ import com.woodearth.downloader.core.TaskManager
 import com.woodearth.downloader.core.TaskStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 行分隔线。比 DividerColor 深一档——那个颜色压在 #F4F5F7 上几乎看不见。 */
 private val RowDivider = Color(0xFFE1E5EC)
+
+/**
+ * 左滑露出的删除区宽度。
+ * 40dp 的按钮 + 12dp 间隙：划开后红按钮正好落在完成圈原来的位置，两者不重叠。
+ */
+private val DeleteActionWidth = 52.dp
+
+/**
+ * 行内上下留白。必须和 [TaskRow] 里的数字一致，删除按钮才能和行尾的完成圈
+ * 落在同一根水平轴上——否则会差半个分段条的高度（实测差 6.5dp，很显眼）。
+ */
+private val RowTopInset = 14.dp   // 顶部分割线 1 + Row 上内边距 13
+private val RowBottomInset = 27.dp // Row 下内边距 10 + SegmentBar 4 + 其下间距 13
 
 /** 列表筛选。四档互不重叠，加起来正好等于「全部」。 */
 private enum class Filter(val label: String) {
@@ -74,6 +103,11 @@ fun DownloadsScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf(Filter.All) }
     var showNew by remember { mutableStateOf(false) }
+    // 左滑后露出删除按钮的那一行（同时只允许一行打开）
+    var openedRow by remember { mutableStateOf<String?>(null) }
+    // 待确认：清理历史 / 删除进行中的任务
+    var confirmClear by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<DownloadTask?>(null) }
     // 剩余空间随下载推进一直在变，隔几秒重算一次就够
     var freeBytes by remember { mutableStateOf(0L) }
 
@@ -128,6 +162,14 @@ fun DownloadsScreen() {
         Filter.Done to tasks.count { it.status == TaskStatus.Done },
         Filter.Failed to tasks.count { it.status == TaskStatus.Failed },
     )
+
+    // 「清理」只针对已结束的记录
+    val finishedCount = tasks.count {
+        it.status == TaskStatus.Done || it.status == TaskStatus.Failed
+    }
+
+    // 换筛选就收起所有已经划开的行，免得残留一个红块在别处
+    LaunchedEffect(filter) { openedRow = null }
 
     val shown = remember(tasks, filter) {
         tasks.filter {
@@ -189,7 +231,7 @@ fun DownloadsScreen() {
 
             Spacer(Modifier.height(14.dp))
 
-            // 「历史」+ 数量
+            // 「历史」+ 数量 + 清理
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -208,6 +250,25 @@ fun DownloadsScreen() {
                     fontSize = 11.sp,
                     color = TextSub
                 )
+                if (finishedCount > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "·",
+                        fontSize = 11.sp,
+                        color = TextSub
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "清理",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { confirmClear = true }
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -229,18 +290,43 @@ fun DownloadsScreen() {
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp)
                 ) {
                     itemsIndexed(shown, key = { _, t -> t.id }) { index, task ->
-                        TaskRow(
-                            task = task,
-                            isLast = index == shown.lastIndex,
-                            onClick = { TaskDetailState.openId = task.id },
-                            onToggle = {
-                                if (task.status == TaskStatus.Running) {
-                                    TaskManager.pause(task.id)
-                                } else {
-                                    TaskManager.resume(task.id)
+                        SwipeRevealRow(
+                            open = openedRow == task.id,
+                            onOpenChange = { open ->
+                                openedRow = if (open) task.id else null
+                            },
+                            onDelete = {
+                                openedRow = null
+                                val active = task.status == TaskStatus.Running ||
+                                    task.status == TaskStatus.Queued ||
+                                    task.status == TaskStatus.Paused
+                                // 还在跑的先说清楚会中断，已结束的直接删记录
+                                if (active) confirmDelete = task
+                                else TaskManager.remove(task.id)
+                            },
+                        ) {
+                            TaskRow(
+                                task = task,
+                                isLast = index == shown.lastIndex,
+                                onClick = {
+                                    if (openedRow == task.id) {
+                                        // 点正在划开的这一行 = 收回，不进详情
+                                        openedRow = null
+                                    } else {
+                                        // 点别的行：先把划开的那行收起，再进详情
+                                        openedRow = null
+                                        TaskDetailState.openId = task.id
+                                    }
+                                },
+                                onToggle = {
+                                    if (task.status == TaskStatus.Running) {
+                                        TaskManager.pause(task.id)
+                                    } else {
+                                        TaskManager.resume(task.id)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -263,6 +349,83 @@ fun DownloadsScreen() {
                 imageVector = Icons.Rounded.Add,
                 contentDescription = "新建下载",
                 modifier = Modifier.size(26.dp)
+            )
+        }
+
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                containerColor = CardBg,
+                title = {
+                    Text(
+                        text = "清理历史记录",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextMain
+                    )
+                },
+                text = {
+                    Text(
+                        text = "会移除 $finishedCount 条已结束的任务记录（完成 / 失败）。" +
+                            "正在下载和暂停的任务不受影响，磁盘上的文件也不会删。",
+                        fontSize = 13.sp,
+                        color = TextSub,
+                        lineHeight = 19.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmClear = false
+                        openedRow = null
+                        TaskManager.clearFinished()
+                    }) {
+                        Text("清理", fontSize = 13.sp, color = Danger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClear = false }) {
+                        Text("取消", fontSize = 13.sp, color = TextSub)
+                    }
+                }
+            )
+        }
+
+        confirmDelete?.let { task ->
+            AlertDialog(
+                onDismissRequest = { confirmDelete = null },
+                containerColor = CardBg,
+                title = {
+                    Text(
+                        text = "中断并删除？",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextMain
+                    )
+                },
+                text = {
+                    Text(
+                        text = "「${task.fileName}」还没下载完，删除会中断这次下载。" +
+                            "已经下到的部分会留在磁盘上，不会被清掉。",
+                        fontSize = 13.sp,
+                        color = TextSub,
+                        lineHeight = 19.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val id = task.id
+                        confirmDelete = null
+                        openedRow = null
+                        TaskManager.remove(id)
+                    }) {
+                        Text("删除", fontSize = 13.sp, color = Danger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = null }) {
+                        Text("取消", fontSize = 13.sp, color = TextSub)
+                    }
+                }
             )
         }
     }
@@ -590,4 +753,80 @@ private fun taskStatusLabel(status: TaskStatus): String = when (status) {
     TaskStatus.Paused -> "已暂停"
     TaskStatus.Done -> "已完成"
     TaskStatus.Failed -> "失败"
+}
+
+/**
+ * 左滑露出「删除」按钮。
+ *
+ * 不用 SwipeToDismiss：那个是一划就删，手抖就没了。
+ * 这里划开后会停住，再由用户点一下按钮——删除这种动作值得多一次确认。
+ * 同一时刻只允许一行打开，由调用方的 openedRow 统一管。
+ */
+@Composable
+private fun SwipeRevealRow(
+    open: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val widthPx = with(LocalDensity.current) { DeleteActionWidth.toPx() }
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(open, widthPx) {
+        offset.animateTo(if (open) -widthPx else 0f, tween(180))
+    }
+
+    Box(Modifier.fillMaxWidth()) {
+        // 背景层：不铺红色色块，只留一个淡红圆按钮。
+        // 上下内边距对齐 TaskRow 的正文区、靠右到边，圆心就和行尾完成圈同轴。
+        Box(
+            Modifier
+                .matchParentSize()
+                .padding(top = RowTopInset, bottom = RowBottomInset),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Danger.copy(alpha = 0.12f))
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "删除任务",
+                    tint = Danger,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        // 内容层：必须不透明，否则滑开时红块会透出来
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .background(Bg)
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    state = rememberDraggableState { delta ->
+                        scope.launch {
+                            offset.snapTo((offset.value + delta).coerceIn(-widthPx, 0f))
+                        }
+                    },
+                    onDragStopped = { velocity ->
+                        // 甩得快按方向定；慢慢拖按有没有过半定
+                        val shouldOpen =
+                            if (abs(velocity) > 700f) velocity < 0
+                            else offset.value < -widthPx / 2
+                        offset.animateTo(if (shouldOpen) -widthPx else 0f, tween(160))
+                        onOpenChange(shouldOpen)
+                    }
+                )
+        ) {
+            content()
+        }
+    }
 }

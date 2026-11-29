@@ -170,6 +170,27 @@ object TaskManager {
 
     /** 只移除任务，不删已下载的文件。 */
     fun remove(id: String) {
+        drop(id)
+        persist()
+    }
+
+    /**
+     * 清掉所有**已结束**的任务记录（完成 / 失败）。
+     * 正在下载、排队、暂停的任务一律不动，磁盘上的文件也一个不删。
+     * @return 清掉的条数
+     */
+    fun clearFinished(): Int {
+        val victims = _tasks.value.filter {
+            it.status == TaskStatus.Done || it.status == TaskStatus.Failed
+        }
+        if (victims.isEmpty()) return 0
+        victims.forEach { drop(it.id) }
+        persist()
+        return victims.size
+    }
+
+    /** 把一条任务的运行时痕迹全部抹掉，但不落盘——批量删的时候由调用方统一 persist。 */
+    private fun drop(id: String) {
         flags[id]?.set(true)
         jobs[id]?.cancel()
         _tasks.update { list -> list.filterNot { it.id == id } }
@@ -180,7 +201,6 @@ object TaskManager {
         activeBase.remove(id)
         activeSince.remove(id)
         _speedHistory.update { it - id }
-        persist()
     }
 
     private fun start(task: DownloadTask) {
