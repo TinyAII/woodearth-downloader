@@ -33,13 +33,19 @@ object Downloads {
     const val CONFLICT_OVERWRITE = 1
     const val CONFLICT_SKIP = 2
 
+    /** 下载文件放这里，不跟别的东西混在 Download 根目录。 */
+    const val SUBDIR = "宇宙下载器"
+
+    /** MediaStore 要的相对路径：Download/宇宙下载器 */
+    private val RELATIVE = Environment.DIRECTORY_DOWNLOADS + "/" + SUBDIR
+
     fun publish(context: Context, file: File, onConflict: Int = CONFLICT_RENAME): String? {
         if (!file.exists() || file.length() == 0L) return null
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, file.name)
             put(MediaStore.Downloads.MIME_TYPE, mimeOf(file.name))
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.RELATIVE_PATH, RELATIVE)
             // IS_PENDING=1：写完之前对文件管理器不可见，避免出现半截文件
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -100,7 +106,8 @@ object Downloads {
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Downloads._ID),
             sel,
-            arrayOf(name, Environment.DIRECTORY_DOWNLOADS, "${Environment.DIRECTORY_DOWNLOADS}/"),
+            // 带不带尾斜杠的写法系统都可能有，两种都查
+            arrayOf(name, RELATIVE, "$RELATIVE/"),
             null
         )?.use { c ->
             if (c.moveToFirst()) {

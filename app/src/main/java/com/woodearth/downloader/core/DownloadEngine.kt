@@ -470,7 +470,7 @@ class DownloadEngine(
      * 把任务里的代理配置翻译成 java.net.Proxy。
      * 返回 null 表示「不指定」，交给默认 ProxySelector 处理（也就是系统行为）。
      */
-    private fun proxyOf(options: TaskOptions): Proxy? = when (options.proxyMode) {
+    fun proxyOf(options: TaskOptions): Proxy? = when (options.proxyMode) {
         ProxyMode.DIRECT -> Proxy.NO_PROXY
         ProxyMode.SYSTEM, ProxyMode.GLOBAL -> null
         ProxyMode.CUSTOM -> parseProxySpec(options.proxySpec)

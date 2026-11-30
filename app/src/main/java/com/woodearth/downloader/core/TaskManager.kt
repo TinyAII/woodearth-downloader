@@ -191,6 +191,100 @@ object TaskManager {
         start(task)
     }
 
+    /**
+     * 优先下载：插到队首；如果并发名额已经满了，就让最早开始的那个先让位。
+     *
+     * 光改队列顺序没用——名额满了它一样起不来，用户点完会觉得没反应。
+     */
+    fun prioritize(id: String) {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: return
+        if (task.status == TaskStatus.Done) return
+        favored.add(id)
+        if (jobs.containsKey(id)) return          // 已经在跑，无需抢
+
+        if (jobs.size < maxConcurrent()) {
+            start(task)
+            return
+        }
+        // 名额满：停掉一个「没被优先」的，把位置让出来
+        val victim = _tasks.value
+            .filter { it.status == TaskStatus.Running && it.id !in favored }
+            .minByOrNull { it.createdAt }
+        victim?.let { pause(it.id) }
+        _tasks.update { list ->
+            list.map { if (it.id == id) it.copy(status = TaskStatus.Queued) else it }
+        }
+        // 等暂停真正落地后再开，交给 pump（job 结束时会被调用）
+        jobs.keys.toList().let { if (it.isEmpty()) start(task) }
+    }
+
+    /** 改名。工作目录里已经有文件就一起改，已发布到系统下载目录的不动。 */
+    fun rename(id: String, newName: String) {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: return
+        val clean = sanitizeName(newName)
+        if (clean.isBlank() || clean == task.fileName) return
+        val old = File(downloadDir, task.fileName)
+        if (old.exists()) {
+            runCatching { old.renameTo(File(downloadDir, clean)) }
+        }
+        _tasks.update { list ->
+            list.map { if (it.id == id) it.copy(fileName = clean) else it }
+        }
+        persist()
+    }
+
+    /**
+     * 换下载源：地址变了，分片信息全部作废，按新地址重新探测一次再排队。
+     * 已经下好的部分没法复用（不同文件），所以进度从 0 开始。
+     */
+    suspend fun replaceSource(id: String, url: String) {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: return
+        val e = engine ?: return
+        if (task.status == TaskStatus.Running) pause(id)
+        val probe = e.probe(url, task.options.headers(), e.proxyOf(task.options))
+        val fresh = e.plan(
+            probe,
+            task.options.headers(),
+            task.options.copy(fileName = task.fileName),
+        ).copy(id = task.id, createdAt = task.createdAt)
+        favored.remove(id)
+        _tasks.update { list -> list.map { if (it.id == id) fresh else it } }
+        persist()
+        start(fresh)
+    }
+
+    /** 连文件一起删：工作目录、系统下载目录、用户指定的 SAF 目录，能删的都删。 */
+    fun removeWithFile(id: String) {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: return
+        val ctx = appContext
+        runCatching { File(downloadDir, task.fileName).delete() }
+
+        task.publicUri?.let { uriStr ->
+            runCatching {
+                ctx?.contentResolver?.delete(android.net.Uri.parse(uriStr), null, null)
+            }
+        }
+
+        val tree = task.options.saveTreeUri
+        if (!tree.isNullOrBlank()) {
+            runCatching {
+                val treeUri = android.net.Uri.parse(tree)
+                val rootId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                val child = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri, "$rootId/${task.fileName}"
+                )
+                android.provider.DocumentsContract.deleteDocument(
+                    ctx!!.contentResolver, child
+                )
+            }
+        }
+        remove(id)
+    }
+
+    private fun sanitizeName(raw: String): String = raw.trim()
+        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .take(120)
+
     /** 只移除任务，不删已下载的文件。 */
     fun remove(id: String) {
         drop(id)
@@ -214,6 +308,7 @@ object TaskManager {
 
     /** 把一条任务的运行时痕迹全部抹掉，但不落盘——批量删的时候由调用方统一 persist。 */
     private fun drop(id: String) {
+        favored.remove(id)
         flags[id]?.set(true)
         jobs[id]?.cancel()
         _tasks.update { list -> list.filterNot { it.id == id } }
@@ -228,6 +323,9 @@ object TaskManager {
 
     /** 只在 Wi-Fi 下下载时，被网络切换暂停的任务。内存里记，不写进存档。 */
     private val networkPaused = mutableSetOf<String>()
+
+    /** 用户点过「优先下载」的任务：排队时插到最前面。 */
+    private val favored = mutableSetOf<String>()
 
     private fun maxConcurrent(): Int = engine?.config?.maxConcurrentTasks ?: 2
 
@@ -301,7 +399,10 @@ object TaskManager {
             android.util.Log.i("Queue", "pump jobs=${jobs.size} max=${maxConcurrent()}")
             val next = _tasks.value
                 .filter { it.status == TaskStatus.Queued && !jobs.containsKey(it.id) }
-                .minByOrNull { it.createdAt } ?: return
+                .minWithOrNull(
+                    compareByDescending<DownloadTask> { it.id in favored }
+                        .thenBy { it.createdAt }
+                ) ?: return
             start(next)
         }
     }

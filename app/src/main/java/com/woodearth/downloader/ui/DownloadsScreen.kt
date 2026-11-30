@@ -12,7 +12,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -101,6 +103,8 @@ fun DownloadsScreen() {
     val speeds by TaskManager.speeds.collectAsStateWithLifecycle()
 
     var error by remember { mutableStateOf<String?>(null) }
+    // 长按后要操作的任务 id
+    var menuTask by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf(Filter.All) }
     var showNew by remember { mutableStateOf(false) }
     // 左滑后露出删除按钮的那一行（同时只允许一行打开）
@@ -309,17 +313,14 @@ fun DownloadsScreen() {
                             },
                             onDelete = {
                                 openedRow = null
-                                val active = task.status == TaskStatus.Running ||
-                                    task.status == TaskStatus.Queued ||
-                                    task.status == TaskStatus.Paused
-                                // 还在跑的先说清楚会中断，已结束的直接删记录
-                                if (active) confirmDelete = task
-                                else TaskManager.remove(task.id)
+                                // 一律确认：已完成的文件也是用户辛苦下的，不能划一下就没了
+                                confirmDelete = task
                             },
                         ) {
                             TaskRow(
                                 task = task,
                                 isLast = index == shown.lastIndex,
+                                onLongClick = { menuTask = task.id },
                                 onClick = {
                                     if (openedRow == task.id) {
                                         // 点正在划开的这一行 = 收回，不进详情
@@ -341,6 +342,12 @@ fun DownloadsScreen() {
                         }
                     }
                 }
+            }
+        }
+
+        menuTask?.let { id ->
+            tasks.firstOrNull { it.id == id }?.let { task ->
+                TaskActionSheet(task = task, onDismiss = { menuTask = null })
             }
         }
 
@@ -403,40 +410,18 @@ fun DownloadsScreen() {
         }
 
         confirmDelete?.let { task ->
-            AlertDialog(
-                onDismissRequest = { confirmDelete = null },
-                containerColor = CardBg,
-                title = {
-                    Text(
-                        text = "中断并删除？",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextMain
-                    )
+            DeleteTaskDialog(
+                task = task,
+                onCancel = { confirmDelete = null },
+                onTaskOnly = {
+                    confirmDelete = null
+                    openedRow = null
+                    TaskManager.remove(task.id)
                 },
-                text = {
-                    Text(
-                        text = "「${task.fileName}」还没下载完，删除会中断这次下载。" +
-                            "已经下到的部分会留在磁盘上，不会被清掉。",
-                        fontSize = 13.sp,
-                        color = TextSub,
-                        lineHeight = 19.sp
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val id = task.id
-                        confirmDelete = null
-                        openedRow = null
-                        TaskManager.remove(id)
-                    }) {
-                        Text("删除", fontSize = 13.sp, color = Danger)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmDelete = null }) {
-                        Text("取消", fontSize = 13.sp, color = TextSub)
-                    }
+                onTaskAndFile = {
+                    confirmDelete = null
+                    openedRow = null
+                    TaskManager.removeWithFile(task.id)
                 }
             )
         }
@@ -611,6 +596,7 @@ private fun TaskRow(
     task: DownloadTask,
     isLast: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onToggle: () -> Unit,
 ) {
     val running = task.status == TaskStatus.Running
@@ -618,7 +604,7 @@ private fun TaskRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         // 每行顶部都画一条，行与行之间就自然有了分隔；最后一行再补一条底边
         Box(
