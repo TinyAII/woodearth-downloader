@@ -108,7 +108,7 @@ class DownloadService : Service() {
         lastLine = line
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(if (running.isEmpty()) "准备下载" else "正在下载")
             .setContentText(line)
             .setOngoing(true)
@@ -138,7 +138,7 @@ class DownloadService : Service() {
         val done = tasks.count { it.status == TaskStatus.Done }
         if (done == 0) return
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_done)
             .setContentTitle("全部下载完成")
             .setContentText(if (done == 1) "1 个文件已保存" else "$done 个文件已保存")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -153,7 +153,7 @@ class DownloadService : Service() {
 
     private fun startForegroundNow(text: String) {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle("宇宙下载器")
             .setContentText(text)
             .setOngoing(true)

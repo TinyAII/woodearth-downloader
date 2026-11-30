@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    状态栏小图标：只能纯白 + 透明，系统自己上色；带颜色的图会糊成一坨白块。
+    24dp 下细节会糊，所以托盘用一条圆头横线，比弧线更清楚。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- 箭头 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.7,3h2.6v6.6h3.2c0.9,0 1.3,1.1 0.7,1.7l-5.1,5.1c-0.4,0.4 -1,0.4 -1.4,0l-5.1,-5.1c-0.6,-0.6 -0.2,-1.7 0.7,-1.7h3.2z" />
+
+    <!-- 托盘 -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M4.6,19.6h14.8" />
+</vector>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 全部下完的提醒用：一个勾。同样是纯白 + 透明，系统负责上色。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFFFF">
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.6,16.4l-6.1,-6.1l1.6,-1.6l4.5,4.5l9.3,-9.3l1.6,1.6z" />
+</vector>
