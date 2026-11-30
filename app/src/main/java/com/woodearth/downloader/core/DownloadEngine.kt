@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -249,9 +250,17 @@ class DownloadEngine(
             // 这样 segments 和 connections 才是两个独立的量——不是"段数=连接数"。
             // 连接数优先用任务自己的（新建下载里可以单独指定），没填才用全局。
             val wantedConnections = initial.options.connections ?: config.connections
-            val gate = Semaphore(wantedConnections.coerceAtLeast(1))
+            // 0 表示自动：先开几条，跑起来看服务器给不给力，给力就继续加
+            val auto = wantedConnections <= 0
+            val cap = config.autoMaxConnections.coerceIn(2, 64)
+            val startAt = if (auto) minOf(com.woodearth.downloader.core.EngineConfig.AUTO_START, cap)
+            else wantedConnections.coerceAtLeast(1)
+            val gate = Semaphore(startAt)
             val proxy = proxyOf(initial.options)
             val result = coroutineScope {
+                if (auto) {
+                    launch { adjustConnections(gate, startAt, cap, progress) }
+                }
                 initial.segments
                     .filterNot { it.done }
                     .map { seg ->
@@ -285,6 +294,59 @@ class DownloadEngine(
             }.also {
                 current.set(it)
                 onUpdate(it)
+            }
+        }
+    }
+
+    /**
+     * 自动模式：按目标服务器的实际表现逐级加连接。
+     *
+     * 判据只有一个——**加完之后整体吞吐有没有真的变快**。
+     * 每 2.5 秒看一次窗口，比上一轮快 10% 以上就再加一条，
+     * 连续两轮没提升就收手（说明已经到了这台服务器的上限）。
+     *
+     * 只加不减：备用的 8 条连接让我们有能力判断"再加还有没有用"，
+     * 但退回去既省不了多少资源，又会让进度曲线难看。
+     */
+    private suspend fun adjustConnections(
+        gate: Semaphore,
+        startAt: Int,
+        cap: Int,
+        progress: AtomicLongArray,
+    ) {
+        fun bytes(): Long {
+            var sum = 0L
+            for (i in 0 until progress.length()) sum += progress.get(i)
+            return sum
+        }
+
+        val windowMs = 2_500L
+        var permits = startAt
+        var lastBytes = bytes()
+        var lastSpeed = 0.0
+        var flat = 0
+
+        while (permits < cap && kotlinx.coroutines.currentCoroutineContext().isActive) {
+            kotlinx.coroutines.delay(windowMs)
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
+            val now = bytes()
+            val speed = (now - lastBytes).toDouble() / (windowMs / 1000.0)
+            lastBytes = now
+
+            if (speed <= 0.0) return          // 完全没进展，加连接也没用
+            if (lastSpeed == 0.0) {           // 第一窗只当基准
+                lastSpeed = speed
+                continue
+            }
+            if (speed > lastSpeed * 1.10) {
+                gate.release()
+                permits++
+                android.util.Log.i("AutoConn", "-> $permits (speed=${speed.toLong()})")
+                lastSpeed = speed
+                flat = 0
+            } else {
+                flat++
+                if (flat >= 2) return          // 连续两轮没提升，到顶了
             }
         }
     }

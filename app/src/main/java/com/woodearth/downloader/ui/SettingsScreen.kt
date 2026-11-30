@@ -84,7 +84,12 @@ fun SettingsScreen() {
         when (current) {
             null -> Home(
                 version = version,
-                engineLabel = "${engine.segments} 片 · ${engine.connections} 连 · ${speedText(engine.speedLimit)}",
+                engineLabel = buildString {
+                    append("${engine.segments} 片 · ")
+                    append(if (engine.connections == 0) "自动" else "${engine.connections} 连")
+                    append(" · ")
+                    append(speedText(engine.speedLimit))
+                },
                 proxyLabel = proxyText(proxy.mode),
                 pluginCount = plugins.size,
                 notifyOn = prefs.notifyProgress,

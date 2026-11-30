@@ -50,6 +50,7 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
     val initial = remember { Settings.load(context) }
     var segments by remember { mutableStateOf(initial.segments) }
     var connections by remember { mutableStateOf(initial.connections) }
+    var autoCap by remember { mutableStateOf(initial.autoMaxConnections) }
     var speed by remember { mutableStateOf(initial.speedLimit) }
     var maxTasks by remember { mutableStateOf(initial.maxConcurrentTasks) }
     var timeoutMs by remember { mutableStateOf(initial.connectTimeoutMs) }
@@ -70,6 +71,7 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
                 onConflict = conflict,
                 maxConcurrentTasks = maxTasks,
                 wifiOnly = initial.wifiOnly,
+                autoMaxConnections = autoCap,
             )
         )
     }
@@ -98,10 +100,14 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
         SettingsGroupLabel("连接")
         SettingsRule()
         SettingsTitleWithValue(
-            "连接数", "$connections",
+            "连接数", if (connections == 0) "自动" else "$connections",
             "同时开几条连接。实际并发 = min(连接数, 分片数)。"
         )
         SettingsChips {
+            SettingsChip("自动", connections == 0) {
+                connections = 0
+                persist()
+            }
             EngineConfig.PRESETS.forEach { preset ->
                 SettingsChip("$preset", connections == preset) {
                     connections = preset
@@ -109,11 +115,28 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
                 }
             }
             SettingsChip(
-                if (connections in EngineConfig.PRESETS) "自定义" else "$connections",
-                connections !in EngineConfig.PRESETS
+                if (connections == 0 || connections in EngineConfig.PRESETS) "自定义" else "$connections",
+                connections != 0 && connections !in EngineConfig.PRESETS
             ) { custom = 1 }
         }
         SettingsRule()
+        if (connections == 0) {
+            SettingsTitleWithValue(
+                "自动上限", "$autoCap 条",
+                "自动模式最多加到几条。下载器从 ${EngineConfig.AUTO_START} 条起步，" +
+                    "每 2.5 秒看一次速度，还在变快就加一条，连续两轮没提升就停。"
+            )
+            SettingsChips {
+                EngineConfig.AUTO_CAP_PRESETS.forEach { preset ->
+                    SettingsChip("$preset", autoCap == preset) {
+                        autoCap = preset
+                        persist()
+                    }
+                }
+            }
+            SettingsRule()
+            SettingsNote("服务器给力时会一路加到上限；服务器本来就限流的话，三四轮就停手，不会硬抢。")
+        }
 
         SettingsGroupLabel("限速")
         SettingsRule()
@@ -230,7 +253,9 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
             hint = hint,
             maxDigits = max.toInt(),
             validate = { n ->
-                if (which == 0 || which == 1) n in EngineConfig.RANGE else n in 0..999
+                if (which == 0) n in EngineConfig.RANGE
+                else if (which == 1) n in 1..EngineConfig.MAX_VALUE
+                else n in 0..999
             },
             onDismiss = { custom = null },
             onConfirm = { n ->
@@ -264,9 +289,15 @@ internal fun NetworkSettingsPage(onBack: () -> Unit) {
         ) { on ->
             cfg = cfg.copy(wifiOnly = on)
             TaskManager.applyConfig(context, EngineConfig.clamp(
-                cfg.segments, cfg.connections, cfg.speedLimit,
-                cfg.connectTimeoutMs, cfg.retryCount, cfg.onConflict,
-                cfg.maxConcurrentTasks, cfg.wifiOnly
+                segments = cfg.segments,
+                connections = cfg.connections,
+                speedLimit = cfg.speedLimit,
+                connectTimeoutMs = cfg.connectTimeoutMs,
+                retryCount = cfg.retryCount,
+                onConflict = cfg.onConflict,
+                maxConcurrentTasks = cfg.maxConcurrentTasks,
+                wifiOnly = cfg.wifiOnly,
+                autoMaxConnections = cfg.autoMaxConnections,
             ))
         }
         SettingsRule()

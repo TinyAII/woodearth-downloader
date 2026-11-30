@@ -18,6 +18,7 @@ object Settings {
     private const val KEY_CONFLICT = "onConflict"
     private const val KEY_MAX_TASKS = "maxConcurrentTasks"
     private const val KEY_WIFI_ONLY = "wifiOnly"
+    private const val KEY_AUTO_CAP = "autoMaxConnections"
 
     fun load(context: Context): EngineConfig {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -33,6 +34,7 @@ object Settings {
             onConflict = p.getInt(KEY_CONFLICT, defaults.onConflict),
             maxConcurrentTasks = p.getInt(KEY_MAX_TASKS, defaults.maxConcurrentTasks),
             wifiOnly = p.getBoolean(KEY_WIFI_ONLY, defaults.wifiOnly),
+            autoMaxConnections = p.getInt(KEY_AUTO_CAP, defaults.autoMaxConnections),
         )
     }
 
@@ -47,6 +49,7 @@ object Settings {
             .putInt(KEY_CONFLICT, config.onConflict)
             .putInt(KEY_MAX_TASKS, config.maxConcurrentTasks)
             .putBoolean(KEY_WIFI_ONLY, config.wifiOnly)
+            .putInt(KEY_AUTO_CAP, config.autoMaxConnections)
             .apply()
     }
 

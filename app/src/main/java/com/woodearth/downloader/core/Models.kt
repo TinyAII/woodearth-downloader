@@ -110,7 +110,10 @@ data class SpeedSample(val at: Long, val bytesPerSec: Long)
  */
 data class EngineConfig(
     val segments: Int = 32,
+    /** 每次下几个连接。**0 表示自动**：从 4 条起步，按目标服务器的实际表现逐级加。 */
     val connections: Int = 32,
+    /** 自动模式下最多加到几条。 */
+    val autoMaxConnections: Int = 16,
     /** 文件小于这个尺寸不切分：小文件多线程反而更慢。 */
     val minSegmentBytes: Long = 1L * 1024 * 1024,
     /** 全局速度上限，字节/秒；0 = 不限速。 */
@@ -150,6 +153,12 @@ data class EngineConfig(
         /** 同时任务数档位。 */
         val CONCURRENT_PRESETS = listOf(1, 2, 3, 5)
 
+        /** 自动模式的上限档位。 */
+        val AUTO_CAP_PRESETS = listOf(8, 16, 24, 32)
+
+        /** 自动模式起步连接数。 */
+        const val AUTO_START = 4
+
         fun clamp(
             segments: Int,
             connections: Int,
@@ -159,19 +168,21 @@ data class EngineConfig(
             onConflict: Int = 0,
             maxConcurrentTasks: Int = 2,
             wifiOnly: Boolean = false,
+            autoMaxConnections: Int = 16,
         ): EngineConfig {
             val s = segments.coerceIn(RANGE)
-            val c = connections.coerceIn(RANGE)
+            val c = connections.coerceIn(0, MAX_VALUE)
             val maxBytes = MAX_SPEED_MB.toLong() * 1024 * 1024
             return EngineConfig(
                 segments = s,
-                connections = c,
+                connections = c.coerceIn(0, MAX_VALUE),
                 speedLimit = speedLimit.coerceIn(0L, maxBytes),
                 connectTimeoutMs = connectTimeoutMs.coerceIn(5_000, 60_000),
                 retryCount = retryCount.coerceIn(0, 5),
                 onConflict = onConflict.coerceIn(0, 2),
                 maxConcurrentTasks = maxConcurrentTasks.coerceIn(1, 5),
                 wifiOnly = wifiOnly,
+                autoMaxConnections = autoMaxConnections.coerceIn(2, 64),
             )
         }
     }
