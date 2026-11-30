@@ -149,7 +149,7 @@ fun ScriptPluginScreen(plugin: Plugin) {
                     // 收到会话就存下来，但**不关页面**：关不关是插件的决定
                     onDone = { cookies ->
                         PluginManager.saveSession(plugin.id, cookies)
-                        ask.harvested = true
+                        ask.harvested = cookies.values.sumOf { it.size }
                     },
                     onBack = {
                         loginAsk = null
@@ -179,24 +179,27 @@ private class LoginAsk(
     val script: String?,
     /** 插件页面的导航回调（推给 JS）。 */
     val onNavigate: (String) -> Unit,
-    /** 结果回调：true = 有会话，false = 取消。 */
-    val answer: (Boolean) -> Unit,
+    /** 结果回调：>=0 是收到的 cookie 条数，-1 表示被取消。 */
+    val answer: (Int) -> Unit,
 ) {
     /** 由 LoginWebScreen 注入：收 cookie 并回传。 */
-    var harvest: (() -> Boolean)? = null
+    var harvest: (() -> Int)? = null
 
     /** 由 LoginWebScreen 注入：在当前页面执行 JS。 */
     var runScript: ((String) -> Unit)? = null
 
-    /** 插件有没有真的收到会话。只有收到 cookie 才算，App 不代填。 */
-    var harvested = false
+    /** 收到了多少条 cookie。App 不判断成败，只报数。 */
+    var harvested = 0
+
+    /** 用户/插件主动关闭（不是"完成"）。 */
+    var cancelled = false
 
     private var finished = false
 
     fun finish() {
         if (finished) return
         finished = true
-        answer(harvested)
+        answer(if (cancelled) -1 else harvested)
     }
 }
 
@@ -261,7 +264,7 @@ private class Bridge(
     private val deliver: (String, String) -> Unit,
     private val toast: (String) -> Unit,
     /** url / domains / 干净会话 / 注入脚本 / 导航回调 / 结果回调 */
-    private val openLogin: (String, List<String>, Boolean, String?, (String) -> Unit, (Boolean) -> Unit) -> Unit,
+    private val openLogin: (String, List<String>, Boolean, String?, (String) -> Unit, (Int) -> Unit) -> Unit,
     /** 当前打开的登录会话（给 done / close / script 用）。 */
     private val currentLogin: () -> LoginAsk?,
     /** 往插件页面里执行一段 JS（推导航事件用）。 */
@@ -366,8 +369,9 @@ private class Bridge(
         } ?: plugin.login?.domains ?: emptyList()
         val fresh = opts?.optBoolean("fresh", false) ?: plugin.login?.fresh ?: false
         val script = opts?.optString("script")?.takeIf { it.isNotBlank() } ?: plugin.login?.script
-        openLogin(url, domains, fresh, script, { target -> pushNavigate(target) }) { ok ->
-            deliver(id, if (ok) "{\"ok\":true}" else err("已取消登录"))
+        openLogin(url, domains, fresh, script, { target -> pushNavigate(target) }) { count ->
+            // 报了条数，自己判断够不够；关掉页面本身不算失败
+            deliver(id, "{\"ok\":true,\"cookies\":${if (count < 0) 0 else count}}")
         }
     }
 
@@ -378,18 +382,14 @@ private class Bridge(
             deliver(id, err("插件没有声明 login 权限"))
             return
         }
-        val got = currentLogin()?.harvest?.invoke() ?: false
-        if (!got) {
-            deliver(id, err("页面上还没拿到 cookie"))
-            return
-        }
-        deliver(id, "{\"ok\":true}")
+        val n = currentLogin()?.harvest?.invoke() ?: 0
+        deliver(id, "{\"ok\":true,\"cookies\":$n}")
     }
 
     /** 关页面。收没收会话由插件自己负责，App 不代做。 */
     @JavascriptInterface
     fun loginClose(id: String, optsJson: String) {
-        currentLogin()?.finish()
+        currentLogin()?.apply { cancelled = true }?.finish()
         closeLogin()
         deliver(id, "{\"ok\":true}")
     }

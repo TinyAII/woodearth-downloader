@@ -189,6 +189,38 @@ wd.log('调试信息');   // 打到 logcat，tag 是 PluginJS/
 
 按顺序匹配，**第一条命中生效**，都不命中就正常加载。`match` 是子串匹配（忽略大小写）。
 
+#### cookie 收不全怎么办
+
+`domains` 只是"会话归属于哪个域"，**不是"cookie 从哪收"**。阿里系这种登录走通行证、
+cookie 落在 `passport.*` / `taobao.com` 的站点，只按 `domains` 收会一条都拿不到。
+
+- **`cookieDomains`**：额外要收的域，显式列出来
+- **`harvestVisited`**（默认 `true`）：把「登录过程中访问过的所有域」都收一遍。
+  扫码常常跳到别的域再回来，cookie 就留在那儿
+
+```json
+"login": {
+  "url": "https://www.aliyundrive.com/sign/in",
+  "domains": ["aliyundrive.com"],
+  "cookieDomains": ["alipan.com", "taobao.com", "mmstat.com"]
+}
+```
+
+#### 「完成」按钮不判断成败
+
+点「完成」只做一件事：**把能拿到的 cookie 都收走，然后关掉页面**。收不到也关，只提示一句。
+
+App 不检查"够不够登录"——各站判定方式差太远（有的看 cookie 名、有的要跳转后才写、
+阿里系压根不在同一个域），所以**这件事交给你**：
+
+- 声明式插件：`onNavigate` 用 `["harvest","close"]` 自己定义什么时候算完；用户点「完成」只是兜底
+- 代码插件：`harvest()` 和 `open()` 都返回 `cookies` 条数，够不够你自己判断
+
+```js
+const r = await wd.login.open({ url: 'https://www.aliyundrive.com/sign/in' });
+if (r.cookies === 0) wd.toast('没拿到登录态，再试一次？');
+```
+
 **`actions` 是动作表，每个动作都独立，App 不会替你做下一步：**
 
 | `action` | 含义 |
@@ -227,9 +259,9 @@ await wd.login.open({
 
 | API | 作用 |
 |---|---|
-| `wd.login.open({url, script, fresh, domains})` | 打开登录页，**关闭时** resolve（`ok` = 是否收到会话） |
+| `wd.login.open({url, script, fresh, domains, cookieDomains})` | 打开登录页，**关闭时** resolve，带 `cookies` 条数 |
 | `wd.login.onNavigate(cb)` | 页面每次跳转回调一次，参数是地址 |
-| `wd.login.harvest()` | 收会话并保存。**不关页面**；没拿到 cookie 会 reject |
+| `wd.login.harvest()` | 收会话并保存，返回 `{ok, cookies}`。**不关页面**，也不判成败 |
 | `wd.login.close()` | 关掉登录页。**不收会话** |
 | `wd.login.script(js)` | 在当前登录页执行一段 JS |
 

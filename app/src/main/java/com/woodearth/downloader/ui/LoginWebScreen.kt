@@ -63,7 +63,7 @@ fun LoginWebScreen(
     /** 每次导航都把地址报给调用方（代码插件拿它做策略）。 */
     onNavigateEvent: ((String) -> Unit)? = null,
     /** 把「收会话」和「执行脚本」两个动作交给调用方，让插件能远程触发。 */
-    attach: ((() -> Boolean, (String) -> Unit) -> Unit)? = null,
+    attach: ((() -> Int, (String) -> Unit) -> Unit)? = null,
     /** 登录页要用的 UA。网盘的扫码入口经常只在桌面 UA 下出现。 */
     userAgent: String,
     onDone: (Map<String, Map<String, String>>) -> Unit,
@@ -72,6 +72,10 @@ fun LoginWebScreen(
     var progress by remember { mutableIntStateOf(0) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
+
+    // 登录过程中到过的所有域。阿里系那种登录走通行证、cookie 落在别的域上，
+    // 只按 login.domains 收会一条都拿不到
+    val visited = remember { mutableSetOf<String>() }
     val context = androidx.compose.ui.platform.LocalContext.current
     // 页面加载完了但一个字都没有——站点自己渲染失败，用户得知道，也得有出路
     var blank by remember { mutableStateOf(false) }
@@ -79,15 +83,18 @@ fun LoginWebScreen(
 
     BackHandler { onBack() }
 
-    // 返回 true 表示确实收到了登录态；false 表示页面上还没有，调用方据此回错误
-    fun harvest(): Boolean {
-        val cookies = harvestCookies(login)
-        if (cookies.isEmpty()) {
-            hint = "还没拿到登录态：页面上没登录成功？"
-            return false
-        }
-        onDone(cookies)
-        return true
+    /**
+     * 收 cookie，返回收到的条数。
+     *
+     * 以前这里会判「没拿到就报错」，但各站登录方式差太远——
+     * 阿里系走通行证，cookie 根本不在 login.domains 上。
+     * 现在只负责「收 + 报告收了多少」，成败由插件和用户判断。
+     */
+    fun harvest(): Int {
+        val cookies = harvestCookies(login, visited)
+        val count = cookies.values.sumOf { it.size }
+        if (count > 0) onDone(cookies)
+        return count
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -128,7 +135,18 @@ fun LoginWebScreen(
                 Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(Accent)
-                    .clickable { harvest() }
+                    .clickable {
+                        // 用户点了完成就是他判断好了，App 不拦
+                        val n = harvest()
+                        if (n == 0) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "没拿到登录 cookie，已关闭；插件那边会显示未登录",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            onBack()
+                        }
+                    }
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -249,6 +267,12 @@ fun LoginWebScreen(
 
                     // 页面要跳去 target 时：把事实报出去，再按插件写的规则办。
                     // 返回 true 表示"这次导航我处理了，别再加载"。
+                    val rememberHost: (String?) -> Unit = { u ->
+                        runCatching {
+                            java.net.URL(u.orEmpty()).host?.lowercase()
+                        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { visited.add(it) }
+                    }
+
                     val onNavigateTo: (WebView, String) -> Boolean = { wv, target ->
                         onNavigateEvent?.invoke(target)
                         val rule = rules.firstOrNull { target.contains(it.match, ignoreCase = true) }
@@ -284,6 +308,7 @@ fun LoginWebScreen(
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                             progress = 0
+                            rememberHost(url)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -319,6 +344,7 @@ fun LoginWebScreen(
                         // SPA 改 hash 不触发上面的回调，只有这个能收到
                         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                             super.doUpdateVisitedHistory(view, url, isReload)
+                            rememberHost(url)
                             val target = url.orEmpty()
                             if (view != null && !target.equals(login.url, true)) {
                                 onNavigateTo(view, target)
@@ -389,15 +415,22 @@ fun LoginWebScreen(
  * 归属规则：谁的后缀最长算谁的（`passport.123pan.com` 的 cookie 归到 `123pan.com`），
  * 这样解析阶段按后缀匹配就能把登录域和接口域串起来。
  */
-private fun harvestCookies(login: Plugin.Login): Map<String, Map<String, String>> {
+private fun harvestCookies(
+    login: Plugin.Login,
+    visited: Set<String> = emptySet(),
+): Map<String, Map<String, String>> {
     val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return emptyMap()
     // 没声明域就按登录页的父域收：登录在 passport.x.com、接口在 www.x.com 是最常见的情况，
     // 只按 host 存的话，请求到别的子域就带不上了
-    val domains = login.domains.ifEmpty { listOf(parentDomain(login.url)) }
+    val declared = (login.domains + login.cookieDomains).ifEmpty { listOf(parentDomain(login.url)) }
+    // 访问过的域也收：扫码登录常常跳去通行证域，cookie 就落在那里
+    val extra = if (login.harvestVisited) visited.flatMap { listOf(it, parentDomain(it)) } else emptyList()
+    val domains = (declared + extra).distinct().filter { it.isNotBlank() }
     val targets = buildList {
         add(login.url)
         domains.forEach { add("https://$it/") }
-    }
+        if (login.harvestVisited) visited.forEach { add("https://$it/") }
+    }.distinct()
     val out = mutableMapOf<String, MutableMap<String, String>>()
     for (target in targets) {
         val raw = runCatching { cm.getCookie(target) }.getOrNull()

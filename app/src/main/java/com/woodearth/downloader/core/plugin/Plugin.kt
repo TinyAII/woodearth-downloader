@@ -142,6 +142,16 @@ data class Plugin(
          */
         val script: String? = null,
         /**
+         * 额外要收 cookie 的域。阿里系这种登录走通行证、cookie 落在
+         * passport.* / taobao.com 的站点，光靠 [domains] 一条都收不到。
+         */
+        val cookieDomains: List<String> = emptyList(),
+        /**
+         * 收 cookie 时是否把「登录过程中访问过的所有域」也算上。默认开。
+         * 关掉就只收 [domains] 与 [cookieDomains]。
+         */
+        val harvestVisited: Boolean = true,
+        /**
          * 页面跳到某地址时怎么办。App 只负责"告诉你跳了"，怎么办由插件写在规则里。
          * 按顺序匹配，第一条命中生效；都不命中就正常加载。
          */
@@ -415,6 +425,12 @@ data class Plugin(
                 ua = l.optString("ua").takeIf { it.isNotBlank() },
                 fresh = l.optBoolean("fresh", false),
                 script = l.optString("script").takeIf { it.isNotBlank() },
+                cookieDomains = l.optJSONArray("cookieDomains")?.let { arr ->
+                    (0 until arr.length()).mapNotNull {
+                        arr.optString(it).trim().takeIf { v -> v.isNotBlank() }
+                    }
+                } ?: emptyList(),
+                harvestVisited = l.optBoolean("harvestVisited", true),
                 onNavigate = l.optJSONArray("onNavigate")?.let { arr ->
                     (0 until arr.length()).mapNotNull { i ->
                         val r = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -591,6 +607,10 @@ data class Plugin(
             l.ua?.let { put("ua", it) }
             if (l.fresh) put("fresh", true)
             l.script?.let { put("script", it) }
+            if (l.cookieDomains.isNotEmpty()) {
+                put("cookieDomains", JSONArray().apply { l.cookieDomains.forEach { put(it) } })
+            }
+            if (!l.harvestVisited) put("harvestVisited", false)
             if (l.onNavigate.isNotEmpty()) {
                 put("onNavigate", JSONArray().apply {
                     l.onNavigate.forEach { r ->
