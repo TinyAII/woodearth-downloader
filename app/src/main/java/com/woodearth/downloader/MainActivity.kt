@@ -25,6 +25,13 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +65,8 @@ object LaunchIntake {
     val url = MutableStateFlow<String?>(null)
     /** 外部要求恢复所有暂停任务（通知栏“全部继续”也走这里）。 */
     val resumeAll = MutableStateFlow(false)
+    /** 外部要求暂停全部（通知栏「全部暂停」）。 */
+    val pauseAll = MutableStateFlow(false)
     /** 外部要求直接打开「添加插件」对话框。 */
     val addPlugin = MutableStateFlow(false)
     /** 外部指定的插件仓库，打开对话框后自动填入并安装。 */
@@ -79,7 +88,11 @@ class MainActivity : ComponentActivity() {
         askNotificationPermissionOnce()
         setContent {
             MaterialTheme(colorScheme = AppColorScheme) {
-                AppRoot(initialTab = intent?.getIntExtra("tab", 0) ?: 0)
+                AppRoot(
+                    initialTab = intent?.getIntExtra("tab", -1)
+                        ?.takeIf { it >= 0 }
+                        ?: com.woodearth.downloader.core.loadUiPrefs(this).startTab
+                )
             }
         }
     }
@@ -92,8 +105,10 @@ class MainActivity : ComponentActivity() {
 
     private fun intake(i: Intent?) {
         val url = i?.getStringExtra("url") ?: i?.dataString
+        android.util.Log.i("Intake", "action=${i?.action} data=${i?.data} url=$url")
         if (!url.isNullOrBlank()) LaunchIntake.url.value = url
         if (i?.getBooleanExtra("resumeAll", false) == true) LaunchIntake.resumeAll.value = true
+        if (i?.getBooleanExtra("pauseAll", false) == true) LaunchIntake.pauseAll.value = true
         if (i?.getBooleanExtra("addPlugin", false) == true) LaunchIntake.addPlugin.value = true
         i?.getStringExtra("pluginRepo")?.takeIf { it.isNotBlank() }?.let {
             LaunchIntake.pluginRepo.value = it
@@ -151,6 +166,38 @@ private val TABS = listOf(
 private fun AppRoot(initialTab: Int = 0) {
     var tab by remember { mutableIntStateOf(initialTab.coerceIn(0, TABS.lastIndex)) }
 
+    // 剪贴板提示：只在回到前台时看一次，记住上次问过的，避免反复弹
+    val clipCtx = androidx.compose.ui.platform.LocalContext.current
+    val appPrefs = remember { com.woodearth.downloader.core.loadUiPrefs(clipCtx) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    var clipboardAsk by remember { mutableStateOf<String?>(null) }
+    var lastClipboard by remember { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+            if (!com.woodearth.downloader.core.loadUiPrefs(clipCtx).clipboardWatch) {
+                return@LifecycleEventObserver
+            }
+            val cm = clipCtx.getSystemService(android.content.ClipboardManager::class.java)
+            val text = cm?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.text
+                ?.toString()
+                ?.trim()
+                .orEmpty()
+            if (!text.startsWith("http://") && !text.startsWith("https://")) {
+                return@LifecycleEventObserver
+            }
+            if (text == lastClipboard) return@LifecycleEventObserver
+            lastClipboard = text
+            clipboardAsk = text
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     // 启动查一次更新。接口规范要求静默处理，失败不弹窗。
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { UpdateCenter.check(ctx) }
@@ -170,7 +217,16 @@ private fun AppRoot(initialTab: Int = 0) {
                     TABS.forEachIndexed { index, item ->
                         NavigationBarItem(
                             selected = tab == index,
-                            onClick = { tab = index },
+                            onClick = {
+                                if (appPrefs.haptics) {
+                                    runCatching {
+                                        view.performHapticFeedback(
+                                            android.view.HapticFeedbackConstants.KEYBOARD_TAP
+                                        )
+                                    }
+                                }
+                                tab = index
+                            },
                             icon = {
                                 Icon(
                                     imageVector = item.icon,

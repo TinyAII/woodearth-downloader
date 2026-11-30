@@ -59,6 +59,9 @@ class DownloadService : Service() {
         super.onDestroy()
     }
 
+    /** 这一轮有没有真的下过东西。用来区分「刚启动空转」和「刚下完」。 */
+    private var sawWork = false
+
     private fun observeTasks() {
         scope.launch {
             combine(TaskManager.tasks, TaskManager.speeds) { tasks, speeds -> tasks to speeds }
@@ -71,9 +74,12 @@ class DownloadService : Service() {
                         releaseLock()
                         // 没有活干了：撤掉通知并退出，不占着通知栏
                         ServiceCompat.stopForeground(this@DownloadService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        if (sawWork) notifyAllDone(tasks)
+                        sawWork = false
                         stopSelf()
                         return@collect
                     }
+                    sawWork = true
 
                     if (running.isNotEmpty()) acquireLock() else releaseLock()
                     updateNotification(tasks, running, speed)
@@ -90,7 +96,9 @@ class DownloadService : Service() {
         val doneBytes = running.sumOf { it.downloaded }
         val percent = if (totalBytes > 0) (doneBytes * 100 / totalBytes).toInt() else 0
 
+        val prefs = com.woodearth.downloader.core.loadUiPrefs(this)
         val line = when {
+            !prefs.notifyProgress -> if (running.isEmpty()) "排队中…" else "${running.size} 个任务"
             running.isEmpty() -> "排队中…"
             running.size == 1 -> "${running.first().fileName} · ${formatSpeed(speed)} · $percent%"
             else -> "${running.size} 个任务 · ${formatSpeed(speed)} · $percent%"
@@ -110,14 +118,37 @@ class DownloadService : Service() {
             .setSilent(true)
             .setContentIntent(openAppIntent())
 
-        if (running.isNotEmpty() && totalBytes > 0) {
-            builder.setProgress(100, percent, false)
-        } else {
-            builder.setProgress(0, 0, true)
+        // 用户关掉"显示进度"就不画进度条：前台服务本身必须留着，这是系统要求
+        if (prefs.notifyProgress) {
+            if (running.isNotEmpty() && totalBytes > 0) {
+                builder.setProgress(100, percent, false)
+            } else {
+                builder.setProgress(0, 0, true)
+            }
         }
 
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIF_ID, builder.build())
+    }
+
+    /** 全部下完时的单独一条提醒。用户关掉就跳过。 */
+    private fun notifyAllDone(tasks: List<com.woodearth.downloader.core.DownloadTask>) {
+        val prefs = com.woodearth.downloader.core.loadUiPrefs(this)
+        if (!prefs.notifyDone) return
+        val done = tasks.count { it.status == TaskStatus.Done }
+        if (done == 0) return
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("全部下载完成")
+            .setContentText(if (done == 1) "1 个文件已保存" else "$done 个文件已保存")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+        runCatching {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIF_ID_DONE, notification)
+        }
     }
 
     private fun startForegroundNow(text: String) {
@@ -190,6 +221,7 @@ class DownloadService : Service() {
     companion object {
         private const val CHANNEL_ID = "download_progress"
         private const val NOTIF_ID = 2101
+        private const val NOTIF_ID_DONE = 2102
 
         fun start(context: Context) {
             val intent = Intent(context, DownloadService::class.java)

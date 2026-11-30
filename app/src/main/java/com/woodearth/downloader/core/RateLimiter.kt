@@ -22,12 +22,18 @@ class RateLimiter {
     private var tokens: Double = 0.0
     private var lastRefillNanos: Long = System.nanoTime()
 
-    /** 取走 [bytes] 个令牌，不够就等到够。 */
-    suspend fun acquire(bytes: Int) {
+    /**
+     * 取走 [bytes] 个令牌，不够就等到够。
+     *
+     * [cancelled] 每 50ms 问一次：暂停时不能再傻等令牌——
+     * 限速 1MB/s 时等 64KB 要 60ms 还看不出来，但队列排到几秒的时候就明显了。
+     */
+    suspend fun acquire(bytes: Int, cancelled: () -> Boolean = { false }) {
         val rate = bytesPerSecond
         if (rate <= 0L) return
 
         while (true) {
+            if (cancelled()) return
             val waitMs = mutex.withLock {
                 refill(rate)
                 if (tokens >= bytes) {
@@ -39,8 +45,15 @@ class RateLimiter {
                 }
             }
             if (waitMs == 0L) return
-            // 等待放在锁外：等的时候别的连接还能进来取令牌，不会互相堵死
-            delay(waitMs)
+            // 等待放在锁外：等的时候别的连接还能进来取令牌，不会互相堵死。
+            // 切成小片，每片之后问一次是否已暂停。
+            var left = waitMs
+            while (left > 0) {
+                if (cancelled()) return
+                val slice = minOf(left, 50L)
+                delay(slice)
+                left -= slice
+            }
         }
     }
 

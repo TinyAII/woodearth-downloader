@@ -66,8 +66,16 @@ object TaskManager {
         limiter.reconfigure(cfg.speedLimit)
         engine = DownloadEngine(dir, cfg, limiter)
         store = TaskStore(File(context.filesDir, "tasks.json"))
-        _tasks.value = store?.load().orEmpty()
+        // 自愈：早期探测不查状态码，服务器 403 的错误页被当成 1 字节文件建了任务，
+        // 这些任务永远不可能完成，直接标成失败，别让它们赖在「下载中」里
+        _tasks.value = store?.load().orEmpty().map { t ->
+            if (t.totalBytes <= 1L && t.status != TaskStatus.Done) {
+                t.copy(status = TaskStatus.Failed, error = "文件大小异常（服务器拒绝下载）")
+            } else t
+        }
         com.woodearth.downloader.core.plugin.PluginManager.init(context)
+        // 仅 Wi-Fi 下载：切到流量就暂停，回到 Wi-Fi 自动继续
+        NetworkGuard.start(context) { onWifi -> onNetworkChanged(onWifi) }
     }
 
     /** 用户改了设置：立刻生效于下一个任务，正在跑的不打断（限速则立即作用于在跑的任务）。 */
@@ -75,6 +83,9 @@ object TaskManager {
         Settings.save(context, config)
         engine?.config = config
         limiter.reconfigure(config.speedLimit)
+        // 上限调大了就把排队的放出去；刚打开「仅 Wi-Fi」而现在不是 Wi-Fi，就立刻停
+        pump()
+        onNetworkChanged(NetworkGuard.isWifi(context))
     }
 
     /**
@@ -148,6 +159,15 @@ object TaskManager {
 
     fun pause(id: String) {
         flags[id]?.set(true)
+        // 掐掉连接：阻塞中的 read 不会自己醒，只置标记要等好几秒
+        engine?.abort(id)
+        android.util.Log.i("Pause", "request $id")
+        // 界面先变，别等引擎收尾。引擎返回的 Paused 会覆盖同一个状态，不冲突
+        _tasks.update { list ->
+            list.map {
+                if (it.id == id && it.status == TaskStatus.Running) it.copy(status = TaskStatus.Paused) else it
+            }
+        }
     }
 
     /** 全部暂停：只在跑的任务需要停，排队/暂停的本来就不占带宽。 */
@@ -164,6 +184,7 @@ object TaskManager {
 
     fun resume(id: String) {
         val task = _tasks.value.firstOrNull { it.id == id } ?: return
+        networkPaused.remove(id)
         if (task.status == TaskStatus.Done) return
         if (jobs.containsKey(id)) return
         appContext?.let { com.woodearth.downloader.DownloadService.start(it) }
@@ -205,8 +226,26 @@ object TaskManager {
         _speedHistory.update { it - id }
     }
 
+    /** 只在 Wi-Fi 下下载时，被网络切换暂停的任务。内存里记，不写进存档。 */
+    private val networkPaused = mutableSetOf<String>()
+
+    private fun maxConcurrent(): Int = engine?.config?.maxConcurrentTasks ?: 2
+
     private fun start(task: DownloadTask) {
         val e = engine ?: return
+        // 同时跑几个要设上限：每个任务自己还开 connections 条连接，
+        // 5 个任务 × 32 连接 = 160 条，手机和服务器都受不了
+        if (jobs.size >= maxConcurrent()) {
+            android.util.Log.i("Queue", "queued ${task.id} jobs=${jobs.size} max=${maxConcurrent()}")
+            _tasks.update { list ->
+                list.map {
+                    if (it.id == task.id && it.status != TaskStatus.Running) {
+                        it.copy(status = TaskStatus.Queued)
+                    } else it
+                }
+            }
+            return
+        }
         val flag = AtomicBoolean(false)
         flags[task.id] = flag
         // 计时从「真正开始跑」算，排队和暂停的时间不计入
@@ -238,9 +277,9 @@ object TaskManager {
                     val tree = final.options.saveTreeUri
                     // 用户指定了目录就存到那里；失败退回公共 Download，别把文件弄丢
                     if (!tree.isNullOrBlank()) {
-                        Downloads.publishToTree(ctx, file, tree) ?: Downloads.publish(ctx, file)
+                        Downloads.publishToTree(ctx, file, tree) ?: Downloads.publish(ctx, file, engine?.config?.onConflict ?: 0)
                     } else {
-                        Downloads.publish(ctx, file)
+                        Downloads.publish(ctx, file, engine?.config?.onConflict ?: 0)
                     }
                 }
                 if (uri != null) result = result.copy(publicUri = uri)
@@ -251,8 +290,49 @@ object TaskManager {
             flags.remove(task.id)
             jobs.remove(task.id)
             persist()
+            pump()
         }
         jobs[task.id] = job
+    }
+
+    /** 有空位就把最早排队的拉起来（按创建时间，先来先跑）。 */
+    private fun pump() {
+        while (jobs.size < maxConcurrent()) {
+            android.util.Log.i("Queue", "pump jobs=${jobs.size} max=${maxConcurrent()}")
+            val next = _tasks.value
+                .filter { it.status == TaskStatus.Queued && !jobs.containsKey(it.id) }
+                .minByOrNull { it.createdAt } ?: return
+            start(next)
+        }
+    }
+
+    /**
+     * 网络变化时被调用。返回是否动过任务。
+     *
+     * 只处理「因为没 Wi-Fi 而暂停」的任务，用户自己暂停的一条都不碰——
+     * 否则回到 Wi-Fi 会把用户故意停下的任务全拉起来。
+     */
+    fun onNetworkChanged(onWifi: Boolean) {
+        val wifiOnly = engine?.config?.wifiOnly ?: false
+        if (!wifiOnly) return
+        if (!onWifi) {
+            _tasks.value.filter { it.status == TaskStatus.Running }.forEach {
+                networkPaused.add(it.id)
+                pause(it.id)
+            }
+        } else {
+            val back = networkPaused.toList()
+            networkPaused.clear()
+            back.forEach { id ->
+                val t = _tasks.value.firstOrNull { it.id == id } ?: return@forEach
+                if (t.status == TaskStatus.Paused) resume(id)
+            }
+        }
+    }
+
+    /** 用户手动开始/暂停时，把它从「网络暂停」名单里摘掉，避免自动恢复时打架。 */
+    fun forgetNetworkPause(id: String) {
+        networkPaused.remove(id)
     }
 
     /** 当前累计活跃时长：上次累计 + 本轮已经跑了多久。 */

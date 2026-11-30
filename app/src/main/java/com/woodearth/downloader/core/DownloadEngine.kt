@@ -60,14 +60,23 @@ class DownloadEngine(
         var finalUrl = url
         var name: String? = null
 
+        // 服务器拒绝时也算「不确定」，别把错误页当成文件
+        var rejected = 0
+
         try {
             val conn = open(url, headers, proxy)
             conn.requestMethod = "HEAD"
             conn.connect()
+            val code = conn.responseCode
             finalUrl = conn.url.toString()
-            length = conn.contentLengthLong
-            rangeOk = conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true
-            name = fileNameFrom(conn.url.toString(), conn.getHeaderField("Content-Disposition"))
+            if (code in 200..299) {
+                length = conn.contentLengthLong
+                rangeOk = conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true
+                name = fileNameFrom(conn.url.toString(), conn.getHeaderField("Content-Disposition"))
+            } else {
+                // 403/404 的错误页往往只有 1 字节，照单全收会建出一个 1 字节的假任务
+                rejected = code
+            }
             conn.disconnect()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -82,6 +91,10 @@ class DownloadEngine(
             conn.connect()
             val code = conn.responseCode
             val contentRange = conn.getHeaderField("Content-Range")
+            if (code >= 400) {
+                conn.disconnect()
+                throw HttpStatusException(code, "服务器拒绝：HTTP $code")
+            }
             if (code == HttpURLConnection.HTTP_PARTIAL && contentRange != null) {
                 rangeOk = true
                 val total = contentRange.substringAfterLast('/', "").trim().toLongOrNull()
@@ -98,7 +111,13 @@ class DownloadEngine(
             conn.disconnect()
         }
 
-        if (length <= 0) throw IOException("无法确定文件大小，可能是不支持直接下载的页面")
+        if (length <= 0) {
+            throw if (rejected > 0) {
+                HttpStatusException(rejected, "服务器拒绝：HTTP $rejected")
+            } else {
+                IOException("无法确定文件大小，可能是不支持直接下载的页面")
+            }
+        }
 
         ProbeResult(
             url = finalUrl,
@@ -202,7 +221,9 @@ class DownloadEngine(
             val snapshot = base.copy(
                 segments = base.segments.map { seg ->
                     seg.copy(downloaded = progress.get(seg.index))
-                }
+                },
+                // 已经点了暂停就别再往界面上推 Running，否则会闪回「下载中」
+                status = if (cancel.get()) TaskStatus.Paused else base.status
             )
             current.set(snapshot)
             onUpdate(snapshot)
@@ -254,9 +275,11 @@ class DownloadEngine(
                 }
             )
 
+            if (cancelled) android.util.Log.i("Pause", "settled ${initial.id}")
             when {
-                failure != null -> finished.copy(status = TaskStatus.Failed, error = failure.message ?: "下载失败")
+                // 暂停优先：abort 掐断连接必然抛异常，不能记成失败
                 cancelled -> finished.copy(status = TaskStatus.Paused)
+                failure != null -> finished.copy(status = TaskStatus.Failed, error = failure.message ?: "下载失败")
                 finished.segments.all { it.done } -> finished.copy(status = TaskStatus.Done)
                 else -> finished.copy(status = TaskStatus.Paused)
             }.also {
@@ -283,14 +306,17 @@ class DownloadEngine(
             try {
                 val conn = open(task.url, task.requestHeaders, proxy)
                 conn.setRequestProperty("Range", "bytes=$offset-${seg.end}")
-                conn.connectTimeout = CONNECT_TIMEOUT
-                conn.readTimeout = READ_TIMEOUT
+                conn.connectTimeout = config.connectTimeoutMs
+                // 读超时跟着建连超时走，不单独开一项设置
+                conn.readTimeout = maxOf(READ_TIMEOUT, config.connectTimeoutMs * 3 / 2)
                 conn.connect()
+
+                live.getOrPut(task.id) { java.util.Collections.synchronizedSet(mutableSetOf()) }.add(conn)
 
                 val code = conn.responseCode
                 val ok = code == HttpURLConnection.HTTP_PARTIAL ||
                     (code == HttpURLConnection.HTTP_OK && seg.start == 0L && offset == 0L)
-                if (!ok) throw IOException("分段请求被拒: HTTP $code")
+                if (!ok) throw HttpStatusException(code, "分段请求被拒: HTTP $code")
 
                 conn.inputStream.use { input ->
                     val buf = ByteArray(BUFFER)
@@ -301,13 +327,15 @@ class DownloadEngine(
                         val n = input.read(buf, 0, max)
                         if (n < 0) break
                         // 先取带宽令牌再落盘：先写后限的话，突发已经发出去了
-                        limiter.acquire(n)
+                        limiter.acquire(n) { cancel.get() }
+                        if (cancel.get()) return
                         channel.write(ByteBuffer.wrap(buf, 0, n), offset)
                         offset += n
                         progress.set(seg.index, offset - seg.start)
                         publish()
                     }
                 }
+                live[task.id]?.remove(conn)
                 conn.disconnect()
                 if (offset > seg.end) return
                 // 读完了还没到区间末尾：服务器提前断流，重试
@@ -315,10 +343,40 @@ class DownloadEngine(
             } catch (e: Exception) {
                 attempt++
                 if (cancel.get()) return
-                if (attempt >= MAX_RETRY) throw e
+                // 4xx 再试多少次都一样（除了 408/429），直接放弃，省得白等
+                if (!isRetryable(e) || attempt >= config.retryCount) throw e
                 delay(1000L * attempt)
             }
         }
+    }
+
+    /** 服务器回了非预期状态码。带上码值，才知道该不该重试。 */
+    private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
+    /**
+     * 值不值得再试一次。
+     *
+     * 5xx 和 408/429 是服务端临时问题，值得；4xx 是请求本身不对，重试只会浪费流量。
+     * 断流、超时、连接被重置都算 IO 异常，归到可重试。
+     */
+    private fun isRetryable(e: Throwable): Boolean = when (e) {
+        is HttpStatusException -> e.code >= 500 || e.code == 408 || e.code == 429
+        is java.io.FileNotFoundException -> false
+        is IOException -> true
+        else -> false
+    }
+
+    /** 每个任务当前挂着的连接。暂停时直接 disconnect，阻塞中的 read 会立刻抛异常退出。 */
+    private val live = java.util.concurrent.ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
+
+    /**
+     * 掐断某个任务的所有连接。
+     *
+     * 只置 cancel 标记是不够的：`input.read()` 是阻塞调用，服务器那边不给数据时
+     * 线程会一直挂着，用户点了暂停要等好几秒才"生效"。
+     */
+    fun abort(taskId: String) {
+        live.remove(taskId)?.toList()?.forEach { conn -> runCatching { conn.disconnect() } }
     }
 
     private fun open(

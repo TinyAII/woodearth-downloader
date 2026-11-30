@@ -115,6 +115,16 @@ data class EngineConfig(
     val minSegmentBytes: Long = 1L * 1024 * 1024,
     /** 全局速度上限，字节/秒；0 = 不限速。 */
     val speedLimit: Long = 0L,
+    /** 建连超时。读取超时按它的 1.5 倍算，不单独开一项。 */
+    val connectTimeoutMs: Int = 20_000,
+    /** 单个分段最多重试几次。0 = 不重试。 */
+    val retryCount: Int = 3,
+    /** 同名文件策略：0 改名，1 覆盖，2 跳过。 */
+    val onConflict: Int = 0,
+    /** 同时跑几个任务。每个任务还会各开 connections 条连接，别把它当小事。 */
+    val maxConcurrentTasks: Int = 2,
+    /** 只在 Wi-Fi 下下载。切到流量就暂停，回到 Wi-Fi 自动继续。 */
+    val wifiOnly: Boolean = false,
 ) {
     companion object {
         /** 常用档位。0 和 1 这种极端值不给预设，但自定义里仍然可以填。 */
@@ -131,7 +141,25 @@ data class EngineConfig(
         /** 自定义限速上限（MB/s）。 */
         const val MAX_SPEED_MB = 1024
 
-        fun clamp(segments: Int, connections: Int, speedLimit: Long = 0L): EngineConfig {
+        /** 超时档位（秒）。太短的握手都来不及，太长卡住等很久。 */
+        val TIMEOUT_PRESETS_S = listOf(10, 20, 30)
+
+        /** 重试档位。 */
+        val RETRY_PRESETS = listOf(0, 3, 5)
+
+        /** 同时任务数档位。 */
+        val CONCURRENT_PRESETS = listOf(1, 2, 3, 5)
+
+        fun clamp(
+            segments: Int,
+            connections: Int,
+            speedLimit: Long = 0L,
+            connectTimeoutMs: Int = 20_000,
+            retryCount: Int = 3,
+            onConflict: Int = 0,
+            maxConcurrentTasks: Int = 2,
+            wifiOnly: Boolean = false,
+        ): EngineConfig {
             val s = segments.coerceIn(RANGE)
             val c = connections.coerceIn(RANGE)
             val maxBytes = MAX_SPEED_MB.toLong() * 1024 * 1024
@@ -139,6 +167,11 @@ data class EngineConfig(
                 segments = s,
                 connections = c,
                 speedLimit = speedLimit.coerceIn(0L, maxBytes),
+                connectTimeoutMs = connectTimeoutMs.coerceIn(5_000, 60_000),
+                retryCount = retryCount.coerceIn(0, 5),
+                onConflict = onConflict.coerceIn(0, 2),
+                maxConcurrentTasks = maxConcurrentTasks.coerceIn(1, 5),
+                wifiOnly = wifiOnly,
             )
         }
     }

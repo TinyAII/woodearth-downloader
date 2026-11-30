@@ -25,7 +25,15 @@ object Downloads {
      * 把私有目录里的成品复制进公共 Download，成功后删掉私有副本。
      * 返回 content:// 地址；任何一步失败都返回 null 并**保留**私有文件，用户至少还能在应用目录里找到。
      */
-    fun publish(context: Context, file: File): String? {
+    /**
+     * 同名文件策略。
+     * RENAME 交给系统自动加序号（默认）；OVERWRITE 删掉旧的；SKIP 保留旧的、丢掉这次的。
+     */
+    const val CONFLICT_RENAME = 0
+    const val CONFLICT_OVERWRITE = 1
+    const val CONFLICT_SKIP = 2
+
+    fun publish(context: Context, file: File, onConflict: Int = CONFLICT_RENAME): String? {
         if (!file.exists() || file.length() == 0L) return null
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -34,6 +42,20 @@ object Downloads {
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             // IS_PENDING=1：写完之前对文件管理器不可见，避免出现半截文件
             put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+
+        // 同名处理放在 insert 之前：MediaStore 自己会改名，但那不是用户想要的策略
+        if (onConflict != CONFLICT_RENAME) {
+            val existing = findExisting(resolver, file.name)
+            if (existing != null) {
+                if (onConflict == CONFLICT_SKIP) {
+                    // 跳过：留着旧文件，这次的临时文件不要了
+                    file.delete()
+                    return existing.toString()
+                }
+                // 覆盖：先删旧的。删不掉（比如别人 App 建的）就退回改名，别把文件弄丢
+                runCatching { resolver.delete(existing, null, null) }
+            }
         }
 
         val uri: Uri = try {
@@ -69,6 +91,25 @@ object Downloads {
         file.delete()
         return uri.toString()
     }
+
+    /** 下载目录里是否已有同名文件。只查根目录，避免误删子目录里的同名文件。 */
+    private fun findExisting(resolver: android.content.ContentResolver, name: String): Uri? = runCatching {
+        val sel = "${MediaStore.Downloads.DISPLAY_NAME}=? AND " +
+            "(${MediaStore.Downloads.RELATIVE_PATH}=? OR ${MediaStore.Downloads.RELATIVE_PATH}=?)"
+        resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Downloads._ID),
+            sel,
+            arrayOf(name, Environment.DIRECTORY_DOWNLOADS, "${Environment.DIRECTORY_DOWNLOADS}/"),
+            null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                android.content.ContentUris.withAppendedId(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)
+                )
+            } else null
+        }
+    }.getOrNull()
 
     /**
      * 把成品复制到用户用 SAF 选择的目录（`ACTION_OPEN_DOCUMENT_TREE` 拿到的树）。

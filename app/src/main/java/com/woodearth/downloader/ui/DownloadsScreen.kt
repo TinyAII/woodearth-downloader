@@ -127,12 +127,14 @@ fun DownloadsScreen() {
     LaunchedEffect(Unit) {
         LaunchIntake.url.collect { url ->
             if (url.isNullOrBlank()) return@collect
+            android.util.Log.i("Intake", "collect url=$url")
             LaunchIntake.url.value = null
             try {
                 TaskManager.add(url)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                android.util.Log.e("Intake", "add failed", e)
                 error = e.message ?: "创建任务失败"
             }
         }
@@ -143,6 +145,16 @@ fun DownloadsScreen() {
             if (!want) return@collect
             LaunchIntake.resumeAll.value = false
             TaskManager.resumeAll()
+        }
+    }
+
+    // collect 会一直挂着，不能和别的 collect 写在同一个 LaunchedEffect 里
+    LaunchedEffect(Unit) {
+        LaunchIntake.pauseAll.collect { want ->
+            if (!want) return@collect
+            android.util.Log.i("Pause", "pauseAll requested")
+            LaunchIntake.pauseAll.value = false
+            TaskManager.pauseAll()
         }
     }
 
