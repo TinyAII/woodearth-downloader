@@ -85,7 +85,15 @@ fun ScriptPluginScreen(plugin: Plugin) {
                 settings.loadWithOverviewMode = false
                 UserAgents.resolve(plugin.ua)?.let { settings.userAgentString = it }
 
-                val bridge = Bridge(
+                // 每次进页面换一个新口令：上一个页面（哪怕是同一个插件的）拿到的旧口令立刻作废
+            val bridgeNonce = java.util.UUID.randomUUID().toString().replace("-", "")
+            // 桥方法跑在 JavaBridge 线程上，那里**不能**碰 WebView（会抛
+            // "All WebView methods must be called on the same thread"）。
+            // 所以页面地址由 UI 线程写进这个原子变量，桥线程只读它。
+            val pageUrlRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val bridge = Bridge(
+                nonce = bridgeNonce,
+                pageUrl = { pageUrlRef.get() },
                     plugin = plugin,
                     scope = scope,
                     deliver = { id, json ->
@@ -110,10 +118,23 @@ fun ScriptPluginScreen(plugin: Plugin) {
                 addJavascriptInterface(bridge, "Native")
 
                 webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        pageUrlRef.set(url)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        pageUrlRef.set(url)
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        pageUrlRef.set(url)
+                    }
+
                     override fun shouldInterceptRequest(
                         view: WebView,
                         request: WebResourceRequest,
-                    ): WebResourceResponse? = serveLocal(root, entry, request.url.toString())
+                    ): WebResourceResponse? =
+                        serveLocal(root, entry, request.url.toString(), bridgeNonce)
                 }
                 webView = this
                 loadUrl("https://wd.local/$entry")
@@ -204,7 +225,12 @@ private class LoginAsk(
 }
 
 /** 只认 `https://wd.local/`，其余一律放行/拦截交给 WebView 自己（外网请求不会命中这里）。 */
-private fun serveLocal(root: File, entry: String, rawUrl: String): WebResourceResponse? {
+private fun serveLocal(
+    root: File,
+    entry: String,
+    rawUrl: String,
+    nonce: String,
+): WebResourceResponse? {
     val url = runCatching { URL(rawUrl) }.getOrNull() ?: return null
     if (url.host != "wd.local") return null
     var path = url.path?.trimStart('/').orEmpty()
@@ -228,7 +254,8 @@ private fun serveLocal(root: File, entry: String, rawUrl: String): WebResourceRe
     // 首页在 <head> 里塞一段桥的垫片，作者的页面不用 include 任何东西
     val bytes = if (path == entry && mime == "text/html") {
         val html = runCatching { file.readText() }.getOrNull() ?: return null
-        val shim = "<script>${BRIDGE_SHIM}</script>"
+        // 口令必须比垫片先落地：垫片里 call() 读的就是它
+        val shim = "<script>window.__wdNonce='$nonce';</script><script>${BRIDGE_SHIM}</script>"
         val injected = when {
             html.contains("<head>", true) -> html.replaceFirst(Regex("<head>", RegexOption.IGNORE_CASE), "<head>$shim")
             html.contains("<head ", true) -> html.replaceFirst(Regex("<head\\b", RegexOption.IGNORE_CASE), "<head>$shim")
@@ -260,6 +287,15 @@ private fun serveLocal(root: File, entry: String, rawUrl: String): WebResourceRe
  */
 private class Bridge(
     private val plugin: Plugin,
+    /**
+     * 每次打开插件页现生成的随机串，只注入到我们自己的页面里。
+     *
+     * 没有它，WebView 里任何一个脚本（插件自己、它引的第三方库、它跳过去的远程页面）
+     * 都能直接调 Native.*，App 无法分辨调用是谁发起的。
+     */
+    private val nonce: String,
+    /** 当前页面地址，用来确认调用确实来自插件自己的页面。 */
+    private val pageUrl: () -> String?,
     private val scope: CoroutineScope,
     private val deliver: (String, String) -> Unit,
     private val toast: (String) -> Unit,
@@ -274,8 +310,25 @@ private class Bridge(
 ) {
     private val permissions = plugin.permissions.map { it.trim().lowercase() }
 
+    /** 两个条件都满足才放行：口令对得上，而且当前页面还是插件自己的页面。 */
+    private fun accept(token: String): Boolean {
+        val url = pageUrl().orEmpty()
+        val ok = token == nonce && url.startsWith("https://wd.local/")
+        if (!ok) {
+            android.util.Log.w(
+                "Nonce",
+                "rejected: token=${token.take(6)} expect=${nonce.take(6)} url=$url"
+            )
+        }
+        return ok
+    }
+
     @JavascriptInterface
-    fun request(id: String, optsJson: String) {
+    fun request(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         scope.launch {
             val opts: JSONObject = runCatching { JSONObject(optsJson) }.getOrNull()
                 ?: return@launch deliver(id, err("参数不是合法 JSON"))
@@ -310,7 +363,11 @@ private class Bridge(
     }
 
     @JavascriptInterface
-    fun download(id: String, optsJson: String) {
+    fun download(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         if (!permissions.contains("download")) {
             deliver(id, err("插件没有声明 download 权限"))
             return
@@ -353,7 +410,11 @@ private class Bridge(
      * 插件只要 `await wd.login.open()`，之后自己的请求就带着登录态了。
      */
     @JavascriptInterface
-    fun login(id: String, optsJson: String) {
+    fun login(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         if (!permissions.contains("login")) {
             deliver(id, err("插件没有声明 login 权限"))
             return
@@ -377,7 +438,11 @@ private class Bridge(
 
     /** 收会话：把当前页面的 cookie 存进插件会话。**不关页面**。 */
     @JavascriptInterface
-    fun loginHarvest(id: String, optsJson: String) {
+    fun loginHarvest(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         if (!permissions.contains("login")) {
             deliver(id, err("插件没有声明 login 权限"))
             return
@@ -388,14 +453,22 @@ private class Bridge(
 
     /** 关页面。收没收会话由插件自己负责，App 不代做。 */
     @JavascriptInterface
-    fun loginClose(id: String, optsJson: String) {
+    fun loginClose(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         currentLogin()?.apply { cancelled = true }?.finish()
         closeLogin()
         deliver(id, "{\"ok\":true}")
     }
 
     @JavascriptInterface
-    fun loginScript(id: String, optsJson: String) {
+    fun loginScript(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         val js = runCatching { JSONObject(optsJson).optString("js") }.getOrDefault("")
         if (js.isBlank()) return deliver(id, err("脚本为空"))
         currentLogin()?.runScript?.let { run -> run(js) }
@@ -415,7 +488,11 @@ private class Bridge(
      * 入参形如 { "quark.cn": { "__pus": "xxx" } }
      */
     @JavascriptInterface
-    fun sessionSetCookies(id: String, json: String) {
+    fun sessionSetCookies(token: String, id: String, json: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         if (!permissions.contains("session")) {
             deliver(id, err("插件没有声明 session 权限"))
             return
@@ -445,7 +522,11 @@ private class Bridge(
 
     /** 读回当前会话里存的 cookie。 */
     @JavascriptInterface
-    fun sessionGet(id: String, optsJson: String) {
+    fun sessionGet(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         if (!permissions.contains("session")) {
             deliver(id, err("插件没有声明 session 权限"))
             return
@@ -461,7 +542,11 @@ private class Bridge(
      * 默认不动会话；插件要"干净地重新登录"时自己调。
      */
     @JavascriptInterface
-    fun sessionClear(id: String, optsJson: String) {
+    fun sessionClear(token: String, id: String, optsJson: String) {
+        if (!accept(token)) {
+            deliver(id, err("调用来源校验失败"))
+            return
+        }
         scope.launch {
             runCatching { PluginManager.clearSession(plugin.id) }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -472,12 +557,16 @@ private class Bridge(
     }
 
     @JavascriptInterface
-    fun toast(msg: String) {
+    fun toast(token: String, msg: String) {
+        if (!accept(token)) return
         toast(msg)
     }
 
     @JavascriptInterface
-    fun log(msg: String) = android.util.Log.i("PluginJS/", msg)
+    fun log(token: String, msg: String) {
+        if (!accept(token)) return
+        android.util.Log.i("PluginJS/", msg)
+    }
 
     private fun allowRequest(url: String): Boolean {
         val host = runCatching { URL(url).host.lowercase() }.getOrNull() ?: return false
@@ -498,6 +587,7 @@ private class Bridge(
 private const val BRIDGE_SHIM = """
 (function(){
   if (window.wd) return;
+  // 口令由 App 在注入垫片之前写进 window.__wdNonce，页面脚本读不到别人的
   var pending = {}, seq = 0;
   window.__wd = {
     done: function(id, json){
@@ -509,11 +599,12 @@ private const val BRIDGE_SHIM = """
       if (data && data.ok) p.resolve(data); else p.reject(new Error((data && data.error) || '调用失败'));
     }
   };
+  var T = window.__wdNonce || '';
   function call(fn, opts){
     return new Promise(function(resolve, reject){
       var id = 'c' + (++seq) + '_' + Date.now();
       pending[id] = { resolve: resolve, reject: reject };
-      try { window.Native[fn](id, JSON.stringify(opts || {})); }
+      try { window.Native[fn](T, id, JSON.stringify(opts || {})); }
       catch(e) { delete pending[id]; reject(e); }
     });
   }
@@ -534,8 +625,8 @@ private const val BRIDGE_SHIM = """
       setCookies: function(o){ return call('sessionSetCookies', o); },
       get: function(){ return call('sessionGet', {}); }
     },
-    toast: function(m){ try { window.Native.toast(String(m)); } catch(e) {} },
-    log: function(m){ try { window.Native.log(String(m)); } catch(e) {} }
+    toast: function(m){ try { window.Native.toast(T, String(m)); } catch(e) {} },
+    log: function(m){ try { window.Native.log(T, String(m)); } catch(e) {} }
   };
 })();
 """
