@@ -154,7 +154,7 @@ class DownloadService : Service() {
     private fun startForegroundNow(text: String) {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("下载器")
+            .setContentTitle("宇宙下载器")
             .setContentText(text)
             .setOngoing(true)
             .setShowWhen(false)

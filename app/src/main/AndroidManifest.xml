@@ -14,7 +14,9 @@
 
     <application
         android:allowBackup="true"
-        android:label="下载器"
+        android:label="宇宙下载器"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
