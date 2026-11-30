@@ -249,6 +249,18 @@ internal fun SettingsNote(text: String) {
     )
 }
 
+/** 只有标题和说明。右侧的值由 chips 自己表达，不再重复一遍。 */
+@Composable
+internal fun SettingsTitle(title: String, desc: String? = null) {
+    Column(Modifier.padding(top = 4.dp)) {
+        Text(title, fontSize = 15.sp, color = TextMain)
+        if (desc != null) {
+            Spacer(Modifier.height(3.dp))
+            Text(desc, fontSize = 11.sp, color = TextSub, lineHeight = 16.sp)
+        }
+    }
+}
+
 /** 选项行（分片数/连接数这类）。 */
 @Composable
 internal fun SettingsTitleWithValue(title: String, value: String, desc: String? = null) {
@@ -269,7 +281,7 @@ internal fun SettingsTitleWithValue(title: String, value: String, desc: String? 
 internal fun SettingsChips(content: @Composable () -> Unit) {
     FlowRow(
         modifier = Modifier.padding(top = 8.dp, bottom = Space.row),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         content()
@@ -284,7 +296,7 @@ internal fun SettingsChip(text: String, selected: Boolean, onClick: () -> Unit) 
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) Accent.copy(alpha = 0.10f) else Color(0xFFF0F2F6))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Text(
             text = text,

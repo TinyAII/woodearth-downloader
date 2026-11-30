@@ -77,11 +77,13 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
     }
 
     SettingsPage("下载", onBack) {
-        SettingsGroupLabel("分片")
+        // ------------------------------------------------ 速度与并发
+        SettingsGroupLabel("速度与并发")
         SettingsRule()
-        SettingsTitleWithValue(
-            "分片数", "$segments",
-            "文件切成多少块。块多则单块小，空闲连接更容易接到活。"
+
+        SettingsTitle(
+            "分片数",
+            "文件切成多少块。块小则空闲连接更容易接到活。"
         )
         SettingsChips {
             EngineConfig.PRESETS.forEach { preset ->
@@ -97,11 +99,13 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
         }
         SettingsRule()
 
-        SettingsGroupLabel("连接")
-        SettingsRule()
-        SettingsTitleWithValue(
-            "连接数", if (connections == 0) "自动" else "$connections",
-            "同时开几条连接。实际并发 = min(连接数, 分片数)。"
+        SettingsTitle(
+            "连接数",
+            if (connections == 0) {
+                "自动：从 ${EngineConfig.AUTO_START} 条起步，服务器还快就继续加。"
+            } else {
+                "实际并发 = min(连接数, 分片数)。"
+            }
         )
         SettingsChips {
             SettingsChip("自动", connections == 0) {
@@ -119,14 +123,15 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
                 connections != 0 && connections !in EngineConfig.PRESETS
             ) { custom = 1 }
         }
-        SettingsRule()
         if (connections == 0) {
-            SettingsTitleWithValue(
-                "自动上限", "$autoCap 条",
-                "自动模式最多加到几条。下载器从 ${EngineConfig.AUTO_START} 条起步，" +
-                    "每 2.5 秒看一次速度，还在变快就加一条，连续两轮没提升就停。"
-            )
+            // 只有自动模式才需要上限，其它时候不占地方
             SettingsChips {
+                Text(
+                    text = "上限",
+                    fontSize = 12.sp,
+                    color = TextSub,
+                    modifier = Modifier.padding(end = 2.dp, top = 6.dp)
+                )
                 EngineConfig.AUTO_CAP_PRESETS.forEach { preset ->
                     SettingsChip("$preset", autoCap == preset) {
                         autoCap = preset
@@ -134,18 +139,12 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
                     }
                 }
             }
-            SettingsRule()
-            SettingsNote("服务器给力时会一路加到上限；服务器本来就限流的话，三四轮就停手，不会硬抢。")
         }
-
-        SettingsGroupLabel("限速")
         SettingsRule()
-        SettingsTitleWithValue(
-            "速度上限", speedText(speed),
-            "所有任务共享这一份带宽。只影响新建任务，限速立即生效。"
-        )
+
+        SettingsTitle("限速", if (speed == 0L) "不限速，跑满带宽。" else "所有任务共享这一份带宽。")
         SettingsChips {
-            EngineConfig.SPEED_PRESETS_MB.map { it * MB }.forEach { preset ->
+            listOf(0L, 2L * MB, 5L * MB, 10L * MB).forEach { preset ->
                 SettingsChip(speedText(preset), speed == preset) {
                     speed = preset
                     persist()
@@ -157,59 +156,47 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
             ) { custom = 2 }
         }
         SettingsRule()
-        SettingsNote("这两项只影响之后新建的任务；限速立即生效。")
 
-        SettingsGroupLabel("同时下载")
-        SettingsRule()
-        SettingsTitleWithValue(
-            "任务并发", "$maxTasks 个",
-            "同时跑几个任务。每个任务自己还开 $connections 条连接，乘起来才是真实占用。"
-        )
+        SettingsTitle("同时下载", "每个任务还会各开连接，乘起来才是真实占用。")
         SettingsChips {
             EngineConfig.CONCURRENT_PRESETS.forEach { preset ->
-                SettingsChip("$preset", maxTasks == preset) {
+                SettingsChip("$preset 个", maxTasks == preset) {
                     maxTasks = preset
                     persist()
                 }
             }
         }
+
+        // ------------------------------------------------ 稳定性
+        SettingsGroupLabel("稳定性")
         SettingsRule()
 
-        SettingsGroupLabel("连接质量")
-        SettingsRule()
-        SettingsTitleWithValue(
-            "连接超时", "${timeoutMs / 1000} 秒",
-            "建连等多久算失败。网络差可以调大，但失败时要多等一下。"
-        )
+        SettingsTitle("连接超时", "建连等多久算失败。")
         SettingsChips {
             EngineConfig.TIMEOUT_PRESETS_S.forEach { preset ->
-                SettingsChip("${preset}秒", timeoutMs == preset * 1000) {
+                SettingsChip("$preset 秒", timeoutMs == preset * 1000) {
                     timeoutMs = preset * 1000
                     persist()
                 }
             }
         }
         SettingsRule()
-        SettingsTitleWithValue(
-            "失败重试", if (retries == 0) "不重试" else "$retries 次",
-            "只重试值得重试的：超时、断流、5xx。4xx 不重试，重试也是白等。"
-        )
+
+        SettingsTitle("失败重试", "只重试超时、断流和 5xx；4xx 直接失败。")
         SettingsChips {
             EngineConfig.RETRY_PRESETS.forEach { preset ->
-                SettingsChip(if (preset == 0) "不重试" else "${preset}次", retries == preset) {
+                SettingsChip(if (preset == 0) "不重试" else "$preset 次", retries == preset) {
                     retries = preset
                     persist()
                 }
             }
         }
+
+        // ------------------------------------------------ 保存
+        SettingsGroupLabel("保存")
         SettingsRule()
 
-        SettingsGroupLabel("同名文件")
-        SettingsRule()
-        SettingsTitleWithValue(
-            "冲突时", conflictText(conflict),
-            "下载目录里已经有同名文件时怎么办。"
-        )
+        SettingsTitle("同名文件", conflictText(conflict) + "（" + conflictHint(conflict) + "）")
         SettingsChips {
             listOf(0 to "自动改名", 1 to "覆盖", 2 to "跳过").forEach { (value, label) ->
                 SettingsChip(label, conflict == value) {
@@ -219,18 +206,10 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
             }
         }
         SettingsRule()
-        if (conflict == 1) {
-            SettingsNote("覆盖只删本应用之前下载的文件。别人的文件删不掉就自动改成加序号。")
-        } else if (conflict == 2) {
-            SettingsNote("跳过会保留旧文件、丢弃这次下载的内容，任务仍显示完成。")
-        } else {
-            SettingsNote("自动改名会在文件名后加 (1)、(2)，不会覆盖任何文件。")
-        }
 
-        SettingsGroupLabel("完成后")
-        SettingsRule()
+        SettingsTitle("完成后")
         SettingsChips {
-            listOf(0 to "不做处理", 1 to "发通知", 2 to "打开文件").forEach { (value, label) ->
+            listOf(0 to "不作处理", 1 to "发通知", 2 to "打开文件").forEach { (value, label) ->
                 SettingsChip(label, prefs.completionAction == value) {
                     prefs = prefs.copy(completionAction = value)
                     saveUiPrefs(context, prefs)
@@ -238,13 +217,18 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
             }
         }
         SettingsRule()
-        SettingsValueRow("下载目录", "Download", "系统「下载」目录，可在文件管理器中找到")
+
+        SettingsValueRow(
+            "下载目录",
+            "Download/${com.woodearth.downloader.core.Downloads.SUBDIR}",
+            "在文件的「下载」里单独一个文件夹，不和别的东西混在一起"
+        )
     }
 
     custom?.let { which ->
         val (title, hint, max, value) = when (which) {
-            0 -> listOf("分片数", "1-64", "2", "$segments")
-            1 -> listOf("连接数", "1-16", "2", "$connections")
+            0 -> listOf("分片数", "1-512", "3", "$segments")
+            1 -> listOf("连接数", "1-512", "3", "$connections")
             else -> listOf("限速 (MB/s)", "0 表示不限速", "3", "${speed / MB}")
         }
         NumberDialog(
@@ -269,6 +253,13 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
             }
         )
     }
+}
+
+/** 同名策略的一句话解释，跟着当前选择变。 */
+private fun conflictHint(value: Int): String = when (value) {
+    1 -> "只删本应用下载过的"
+    2 -> "保留旧文件"
+    else -> "加序号，不覆盖"
 }
 
 // ---------------------------------------------------------------- 网络
