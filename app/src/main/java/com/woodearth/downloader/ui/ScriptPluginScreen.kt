@@ -76,7 +76,7 @@ fun ScriptPluginScreen(plugin: Plugin) {
             .fillMaxSize()
             .background(Color.White),
         factory = { ctx ->
-            WebView(ctx).apply {
+            val wv = WebView(ctx).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = false
@@ -139,6 +139,7 @@ fun ScriptPluginScreen(plugin: Plugin) {
                 webView = this
                 loadUrl("https://wd.local/$entry")
             }
+            wv
         },
         onRelease = { wv ->
             runCatching { wv.removeJavascriptInterface("Native") }

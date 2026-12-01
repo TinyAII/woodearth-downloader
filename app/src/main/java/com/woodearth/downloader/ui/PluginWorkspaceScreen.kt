@@ -25,6 +25,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +69,15 @@ fun PluginWorkspaceScreen(
     }
 
     val current = enabled.firstOrNull { it.id == WorkspaceState.selectedId }
+
+    // WebView 初始化实测 148ms，而且和顶栏在同一帧里跑——横杠会被它拖住。
+    // 所以先让顶栏单独出一帧，下一帧再挂页面：脏活挪到用户已经在看顶栏之后。
+    var mounted by remember { mutableStateOf(false) }
+    LaunchedEffect(current?.id) {
+        mounted = false
+        withFrameNanos { }
+        mounted = true
+    }
 
     Column(Modifier.fillMaxSize()) {
         // 顶栏：抽屉入口 + 当前插件名
@@ -134,6 +147,11 @@ fun PluginWorkspaceScreen(
         ) {
             when {
                 current == null -> NoPluginHint(onManagePlugins)
+                !mounted -> Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(CardBg)
+                )
                 current.ui != null -> key(current.id) { ScriptPluginScreen(current) }
                 current.type == Plugin.Type.WEB -> key(current.id) { WebContent(current) }
                 else -> key(current.id) { PluginPageScreen(plugin = current) }
