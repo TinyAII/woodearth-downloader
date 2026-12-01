@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "updated": "2026-12-01",
+  "plugins": [
+    {
+      "id": "demo-web",
+      "name": "示例：网页浏览",
+      "version": 1,
+      "author": "官方",
+      "desc": "把 example.com 嵌进下载器里，用来演示插件源能装能跑。",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/demo-web.wdplugin",
+      "sha256": "dafff11b2ff59998bd43af84a229ccbac4b4db4ad166b0e6d2cbdb3e25593e5c",
+      "minApp": "0.2.9",
+      "tags": ["示例"]
+    }
+  ]
+}

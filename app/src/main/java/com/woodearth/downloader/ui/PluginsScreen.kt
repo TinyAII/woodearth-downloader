@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Link
@@ -84,9 +86,16 @@ private val PluginRowDivider = Color(0xFFE1E5EC)
 fun PluginsScreen() {
     val plugins by PluginManager.plugins.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
+    var showSource by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Plugin?>(null) }
     var detail by remember { mutableStateOf<Plugin?>(null) }
     var webPlugin by remember { mutableStateOf<Plugin?>(null) }
+
+    // 插件源整屏
+    if (showSource) {
+        PluginSourceScreen(onBack = { showSource = false })
+        return
+    }
 
     // 内嵌网页优先：它要占满整屏
     val web = webPlugin
@@ -236,7 +245,8 @@ fun PluginsScreen() {
             onDismiss = {
                 showAdd = false
                 autoRepo = null
-            }
+            },
+            onOpenSource = { showSource = true }
         )
     }
 
@@ -367,6 +377,7 @@ private fun pluginMeta(plugin: Plugin): String = if (plugin.type == Plugin.Type.
 private fun AddPluginSheet(
     initialRepo: String? = null,
     onDismiss: () -> Unit,
+    onOpenSource: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -491,6 +502,49 @@ private fun AddPluginSheet(
 
             Spacer(Modifier.height(14.dp))
 
+            // 最推荐的路：官方源，点两下就装完，不用自己找地址
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Color.White)
+                    .clickable {
+                        onDismiss()
+                        onOpenSource()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Accent.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Storefront,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("从插件源安装", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                    Spacer(Modifier.height(2.dp))
+                    Text("官方维护，点开就能装", fontSize = 11.sp, color = TextSub)
+                }
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = TextSub,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
             Text("GitHub 仓库", fontSize = 12.sp, color = TextSub)
             Spacer(Modifier.height(6.dp))
             TextField(
@@ -612,74 +666,17 @@ private fun AddPluginSheet(
 
             // 代码插件装之前摊开权限：装完再后悔的成本比读一遍高得多
             pendingPack?.let { pack ->
-                val caps = pack.plugin.permissions
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { pendingPack = null },
-                    containerColor = CardBg,
-                    title = {
-                        Text(
-                            text = "安装「${pack.plugin.name}」",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextMain
-                        )
-                    },
-                    text = {
-                        Column {
-                            val author = pack.plugin.author
-                            val home = pack.plugin.homepage
-                            if (author != null || home != null) {
-                                Text(
-                                    text = listOfNotNull(author?.let { "作者 $it" }, home).joinToString(" · "),
-                                    fontSize = 11.sp,
-                                    color = TextSub
-                                )
-                                Spacer(Modifier.height(8.dp))
-                            }
-                            Text(
-                                text = "这个插件会自己执行代码，并要求以下能力：",
-                                fontSize = 12.sp,
-                                color = TextMain
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            if (caps.isEmpty()) {
-                                Text("（没有声明任何能力）", fontSize = 11.sp, color = TextSub)
-                            } else {
-                                caps.forEach { cap ->
-                                    Text(
-                                        text = "· " + permissionText(cap),
-                                        fontSize = 11.5.sp,
-                                        color = TextSub,
-                                        lineHeight = 17.sp
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "只装你信任来源的插件。它能用这些能力把你的链接和登录态发出去。",
-                                fontSize = 11.sp,
-                                color = Danger
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            val pack2 = pack
-                            pendingPack = null
-                            scope.launch {
-                                loading = true
-                                withContext(Dispatchers.IO) { PluginManager.import(pack2) }
-                                    .onSuccess { onDismiss() }
-                                    .onFailure { error = it.message ?: "导入失败" }
-                                loading = false
-                            }
-                        }) {
-                            Text("安装", fontSize = 13.sp, color = Accent)
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { pendingPack = null }) {
-                            Text("取消", fontSize = 13.sp, color = TextSub)
+                PluginPermissionDialog(
+                    pack = pack,
+                    onCancel = { pendingPack = null },
+                    onConfirm = {
+                        pendingPack = null
+                        scope.launch {
+                            loading = true
+                            withContext(Dispatchers.IO) { PluginManager.import(pack) }
+                                .onSuccess { onDismiss() }
+                                .onFailure { error = it.message ?: "导入失败" }
+                            loading = false
                         }
                     }
                 )
