@@ -76,6 +76,10 @@ fun ScriptPluginScreen(plugin: Plugin) {
             .fillMaxSize()
             .background(Color.White),
         factory = { ctx ->
+            // 和 WebContent 一样：AndroidView 的直接子 View 没有 LayoutParams（等于 wrap_content），
+            // WebView 会把视口高度算成 0，页面加载完再撑开。这一撑一塌会把顶栏挤掉重排，
+            // 表现就是「横杠先出现、消失、页面出来后再回来」。
+            val host = android.widget.FrameLayout(ctx)
             val wv = WebView(ctx).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -139,11 +143,22 @@ fun ScriptPluginScreen(plugin: Plugin) {
                 webView = this
                 loadUrl("https://wd.local/$entry")
             }
-            wv
+            host.addView(
+                wv,
+                android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            host
         },
-        onRelease = { wv ->
-            runCatching { wv.removeJavascriptInterface("Native") }
-            runCatching { wv.destroy() }
+        onRelease = { view ->
+            // 根节点换成了容器，真正的 WebView 在它下面
+            val child = (view as? android.view.ViewGroup)?.getChildAt(0) as? WebView
+            child?.let {
+                runCatching { it.removeJavascriptInterface("Native") }
+                runCatching { it.destroy() }
+            }
             scope.cancel()
         }
     )
