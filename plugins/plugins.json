@@ -3,15 +3,26 @@
   "updated": "2026-12-01",
   "plugins": [
     {
-      "id": "demo-web",
-      "name": "示例：网页浏览",
+      "id": "quark-web",
+      "name": "夸克网盘",
       "version": 1,
-      "author": "官方",
-      "desc": "把 example.com 嵌进下载器里，用来演示插件源能装能跑。",
-      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/demo-web-v1.wdplugin",
-      "sha256": "042a90c2e2dde80a95cde895d11a900694e34c20147e970ca72c750c43f0b2c4",
+      "author": "WoodEarth",
+      "desc": "自带界面：解析分享链接、勾选文件、进文件夹、全部下载。",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/quark-web-v1.wdplugin",
+      "sha256": "ae5701dfdb8ea2529edd0a2f8b5bacec6abca54a4eac98912f5769ea03e98fc4",
       "minApp": "0.2.9",
-      "tags": ["示例"]
+      "tags": ["网盘"]
+    },
+    {
+      "id": "mcpelife",
+      "name": "我的世界基岩版",
+      "version": 1,
+      "author": "WoodEarth",
+      "desc": "内嵌 MCPELIFE 下载页，选好版本和架构后点下载，自动接管到下载队列。",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/mcpelife-v1.wdplugin",
+      "sha256": "7d464bd51d86b539e7737e4ac4bfac6c3a3d93ba364dbcb92078afdff939eec8",
+      "minApp": "0.2.9",
+      "tags": ["游戏"]
     }
   ]
 }
