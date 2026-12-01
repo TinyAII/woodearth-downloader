@@ -55,6 +55,7 @@ fun PluginSourceScreen(onBack: () -> Unit) {
     var entries by remember { mutableStateOf<List<PluginSource.Entry>>(emptyList()) }
     var fromCache by remember { mutableStateOf(false) }
     var busyId by remember { mutableStateOf<String?>(null) }
+    var countsLoaded by remember { mutableStateOf(false) }
     // 带界面/带能力的插件先弹确认，纯数据插件不弹
     var pending by remember { mutableStateOf<PluginPack.Package?>(null) }
 
@@ -63,12 +64,24 @@ fun PluginSourceScreen(onBack: () -> Unit) {
         error = null
         scope.launch {
             PluginSource.fetch(context)
-                .onSuccess {
-                    entries = it.entries
-                    fromCache = it.fromCache
+                .onSuccess { snap ->
+                    entries = snap.entries
+                    fromCache = snap.fromCache
+                    loading = false
+                    // 数字是附加信息，晚一点到没关系；拿不到就用清单里的快照值
+                    val counts = PluginSource.downloadCounts()
+                    if (counts.isNotEmpty()) {
+                        countsLoaded = true
+                        entries = entries.map { e ->
+                            val n = counts[fileNameOf(e.url)]
+                            if (n == null) e else e.copy(downloads = n)
+                        }
+                    }
                 }
-                .onFailure { error = it.message ?: "加载失败" }
-            loading = false
+                .onFailure {
+                    error = it.message ?: "加载失败"
+                    loading = false
+                }
         }
     }
 
@@ -183,6 +196,7 @@ fun PluginSourceScreen(onBack: () -> Unit) {
                         entry = entry,
                         installedVersion = version,
                         hasUpdate = hasNew,
+                        showCounts = countsLoaded,
                         busy = busyId == entry.id,
                         onInstall = { doInstall(entry) }
                     )
@@ -208,11 +222,22 @@ fun PluginSourceScreen(onBack: () -> Unit) {
     }
 }
 
+/** 取地址最后一段当文件名，用它去对 release 里的 asset。 */
+private fun fileNameOf(url: String): String =
+    url.substringBefore('?').trimEnd('/').substringAfterLast('/')
+
+private fun formatDownloads(n: Int): String = when {
+    n >= 10_000 -> (n / 1000).toString() + "k"
+    n >= 1_000 -> String.format("%.1fk", n / 1000.0)
+    else -> n.toString()
+}
+
 @Composable
 private fun SourceRow(
     entry: PluginSource.Entry,
     installedVersion: String?,
     hasUpdate: Boolean,
+    showCounts: Boolean,
     busy: Boolean,
     onInstall: () -> Unit,
 ) {
@@ -252,6 +277,18 @@ private fun SourceRow(
                 if (entry.version.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
                     Text("v${entry.version}", fontSize = 10.sp, color = TextSub)
+                }
+                if (showCounts) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "· " + if (entry.downloads > 0) {
+                            formatDownloads(entry.downloads) + " 次下载"
+                        } else {
+                            "新上架"
+                        },
+                        fontSize = 10.sp,
+                        color = TextSub.copy(alpha = 0.85f)
+                    )
                 }
             }
             if (entry.desc.isNotBlank()) {

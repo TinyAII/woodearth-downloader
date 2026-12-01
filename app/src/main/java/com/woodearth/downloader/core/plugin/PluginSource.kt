@@ -35,6 +35,10 @@ object PluginSource {
         "",
     )
 
+    /** release 里的附件清单（含下载次数）。改了 release 只要改这个 tag。 */
+    private const val ASSETS_API =
+        "https://api.github.com/repos/TinyAII/woodearth-downloader/releases/tags/plugin-store"
+
     private const val TIMEOUT_MS = 20_000
     private const val MAX_PACK = 8 * 1024 * 1024
     private const val UA = "UniverseDownloader-PluginSource"
@@ -50,6 +54,8 @@ object PluginSource {
         val sha256: String,
         val minApp: String,
         val tags: List<String>,
+        /** 清单里的快照值；实时值由 [downloadCounts] 覆盖。 */
+        val downloads: Int = 0,
     )
 
     data class Snapshot(
@@ -108,6 +114,7 @@ object PluginSource {
                 url = url,
                 sha256 = o.optString("sha256").trim().lowercase(),
                 minApp = o.optString("minApp"),
+                downloads = o.optInt("downloads", 0),
                 tags = o.optJSONArray("tags")?.let { t ->
                     (0 until t.length()).mapNotNull { t.optString(it).takeIf { s -> s.isNotBlank() } }
                 } ?: emptyList(),
@@ -160,6 +167,26 @@ object PluginSource {
     fun needsConfirm(pack: PluginPack.Package): Boolean =
         pack.plugin.ui != null || pack.plugin.permissions.isNotEmpty()
 
+    /**
+     * 每个包被下载了多少次（文件名 → 次数）。
+     *
+     * 走 GitHub 的 releases API，一次请求就能拿到全部 asset 的计数，
+     * 比每个包单独查省事。失败就返回空表，界面用清单里的快照值兜底。
+     */
+    suspend fun downloadCounts(): Map<String, Int> = withContext(Dispatchers.IO) {
+        val json = runCatching { getTextPlain(ASSETS_API) }.getOrNull() ?: return@withContext emptyMap()
+        runCatching {
+            val assets = JSONObject(json).optJSONArray("assets") ?: return@withContext emptyMap()
+            buildMap {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name")
+                    if (name.isNotBlank()) put(name, a.optInt("download_count", 0))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
     /** 已装版本，没装返回 null。 */
     fun installedVersion(id: String): String? =
         PluginManager.plugins.value.firstOrNull { it.id == id }?.version?.toString()
@@ -198,6 +225,21 @@ object PluginSource {
         conn.setRequestProperty("User-Agent", UA)
         conn.setRequestProperty("Accept", "*/*")
         return conn
+    }
+
+    /** GitHub API 不经加速前缀：套上去只会白等三次超时，直连反而通。 */
+    private fun getTextPlain(raw: String): String {
+        val conn = open(raw)
+        try {
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            val body = conn.inputStream.use { it.readBytes() }
+            if (body.size > MAX_PACK) throw IOException("响应太大")
+            return String(body, Charsets.UTF_8)
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun getText(raw: String): String {
