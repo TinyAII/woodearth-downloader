@@ -100,6 +100,7 @@ fun PluginSourceScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) { load() }
 
 
+
     SettingsPage("插件源", onBack) {
         // 状态行：来源 + 刷新
         Row(

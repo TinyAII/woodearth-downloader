@@ -194,6 +194,54 @@ fun PluginsScreen() {
             }
         }
 
+        // 插件源入口：放在列表上方，别藏在「+」里——第一版藏那儿，老板压根没找到
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = Space.page, end = Space.page, bottom = 14.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(CardBg)
+                .clickable { showSource = true }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Accent.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Storefront,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "插件源",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextMain
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "官方维护，点开就能装",
+                    fontSize = 11.sp,
+                    color = TextSub
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = TextSub,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
         // 「已安装」+ 计数
         Row(
             Modifier
