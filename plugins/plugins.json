@@ -9,7 +9,7 @@
       "author": "官方",
       "desc": "把 example.com 嵌进下载器里，用来演示插件源能装能跑。",
       "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/demo-web.wdplugin",
-      "sha256": "dafff11b2ff59998bd43af84a229ccbac4b4db4ad166b0e6d2cbdb3e25593e5c",
+      "sha256": "042a90c2e2dde80a95cde895d11a900694e34c20147e970ca72c750c43f0b2c4",
       "minApp": "0.2.9",
       "tags": ["示例"]
     }
