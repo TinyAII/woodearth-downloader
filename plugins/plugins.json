@@ -5,11 +5,11 @@
     {
       "id": "quark-web",
       "name": "夸克网盘",
-      "version": 17,
+      "version": 18,
       "author": "WoodEarth",
       "desc": "网页界面版：分享链接解析 + 浏览自己的网盘，勾选下载、支持文件夹和全部下载。",
-      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/quark-web-v17.wdplugin",
-      "sha256": "8ea75807b1d397b0c40162aee21e7d8798a95091df5b6b897a10ee418d79d11a",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/quark-web-v18.wdplugin",
+      "sha256": "8d6eb29e3acc4e6c168bdf83cda41823368e183970e73fba2c0336f9a5f662e4",
       "minApp": "0.2.9",
       "tags": [
         "网盘"
@@ -19,11 +19,11 @@
     {
       "id": "aliyun-web",
       "name": "阿里云盘",
-      "version": 18,
+      "version": 19,
       "author": "WoodEarth",
       "desc": "阿里云盘分享解析：登录后可取直链，支持文件夹与批量下载。",
-      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/aliyun-web-v18.wdplugin",
-      "sha256": "b0a3efc6086028f5014736c627802b2d1668e5a996664348aefff81a3bc07833",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/aliyun-web-v19.wdplugin",
+      "sha256": "75487edd74100da45f9068a7645a820f0e0982faa5fe3832c4b9fe9d3d1ea045",
       "minApp": "0.2.9",
       "tags": [
         "网盘"
@@ -33,11 +33,11 @@
     {
       "id": "uc-web",
       "name": "UC 网盘",
-      "version": 1,
+      "version": 2,
       "author": "WoodEarth",
       "desc": "网页界面版：分享链接解析 + 浏览自己的 UC 网盘，勾选下载、支持文件夹和全部下载。",
-      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/uc-web-v1.wdplugin",
-      "sha256": "c4451859aea62e0a833690ef16e404142728087730a272e88262ffeca2ee6b83",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/uc-web-v2.wdplugin",
+      "sha256": "f905ca72ac37bb5258505866fc8179f0830bfaff3eecf3a27c36202e49254366",
       "minApp": "0.2.9",
       "tags": [
         "网盘"
