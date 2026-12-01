@@ -65,6 +65,9 @@ object LaunchIntake {
     val url = MutableStateFlow<String?>(null)
     /** 外部要求恢复所有暂停任务（通知栏“全部继续”也走这里）。 */
     val resumeAll = MutableStateFlow(false)
+    /** 外部要求打开插件源（深链 / 通知 / 测试）。 */
+    val pluginSource = MutableStateFlow(false)
+
     /** 外部要求暂停全部（通知栏「全部暂停」）。 */
     val pauseAll = MutableStateFlow(false)
     /** 外部要求直接打开「添加插件」对话框。 */
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
         if (!url.isNullOrBlank()) LaunchIntake.url.value = url
         if (i?.getBooleanExtra("resumeAll", false) == true) LaunchIntake.resumeAll.value = true
         if (i?.getBooleanExtra("pauseAll", false) == true) LaunchIntake.pauseAll.value = true
+        if (i?.getBooleanExtra("pluginSource", false) == true) LaunchIntake.pluginSource.value = true
         if (i?.getBooleanExtra("addPlugin", false) == true) LaunchIntake.addPlugin.value = true
         i?.getStringExtra("pluginRepo")?.takeIf { it.isNotBlank() }?.let {
             LaunchIntake.pluginRepo.value = it

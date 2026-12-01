@@ -104,6 +104,14 @@ fun PluginsScreen() {
         return
     }
 
+    LaunchedEffect(Unit) {
+        LaunchIntake.pluginSource.collect { want ->
+            if (!want) return@collect
+            LaunchIntake.pluginSource.value = false
+            showSource = true
+        }
+    }
+
     // 外部唤起「添加插件」（深链 / adb / 通知）
     LaunchedEffect(Unit) {
         LaunchIntake.addPlugin.collect { want ->

@@ -72,7 +72,33 @@ fun PluginSourceScreen(onBack: () -> Unit) {
         }
     }
 
+    fun doInstall(entry: PluginSource.Entry) {
+        busyId = entry.id
+        scope.launch {
+            PluginSource.download(context, entry)
+                .onSuccess { pack ->
+                    if (PluginSource.needsConfirm(pack)) {
+                        // 权限摊开给用户看，装不装他自己定
+                        pending = pack
+                    } else {
+                        PluginSource.installPack(pack)
+                            .onSuccess {
+                                Toast.makeText(context, "已安装 " + it.name, Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: "安装失败", Toast.LENGTH_LONG).show()
+                            }
+                    }
+                }
+                .onFailure {
+                    Toast.makeText(context, it.message ?: "下载失败", Toast.LENGTH_LONG).show()
+                }
+            busyId = null
+        }
+    }
+
     LaunchedEffect(Unit) { load() }
+
 
     SettingsPage("插件源", onBack) {
         // 状态行：来源 + 刷新
@@ -157,30 +183,7 @@ fun PluginSourceScreen(onBack: () -> Unit) {
                         installedVersion = version,
                         hasUpdate = hasNew,
                         busy = busyId == entry.id,
-                        onInstall = {
-                            busyId = entry.id
-                            scope.launch {
-                                PluginSource.download(context, entry)
-                                    .onSuccess { pack ->
-                                        if (PluginSource.needsConfirm(pack)) {
-                                            // 权限摊开给用户看，装不装他自己定
-                                            pending = pack
-                                        } else {
-                                            PluginSource.installPack(pack)
-                                                .onSuccess {
-                                                    Toast.makeText(context, "已安装 ${it.name}", Toast.LENGTH_SHORT).show()
-                                                }
-                                                .onFailure {
-                                                    Toast.makeText(context, it.message ?: "安装失败", Toast.LENGTH_LONG).show()
-                                                }
-                                        }
-                                    }
-                                    .onFailure {
-                                        Toast.makeText(context, it.message ?: "下载失败", Toast.LENGTH_LONG).show()
-                                    }
-                                busyId = null
-                            }
-                        }
+                        onInstall = { doInstall(entry) }
                     )
                     SettingsRule()
                 }
