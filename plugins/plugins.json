@@ -5,11 +5,11 @@
     {
       "id": "quark-web",
       "name": "夸克网盘",
-      "version": 18,
+      "version": 28,
       "author": "WoodEarth",
       "desc": "网页界面版：分享链接解析 + 浏览自己的网盘，勾选下载、支持文件夹和全部下载。",
-      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/quark-web-v18.wdplugin",
-      "sha256": "8d6eb29e3acc4e6c168bdf83cda41823368e183970e73fba2c0336f9a5f662e4",
+      "url": "https://github.com/TinyAII/woodearth-downloader/releases/download/plugin-store/quark-web-v28.wdplugin",
+      "sha256": "a3d07178c5ebc04d6c3f4201ec80ebf05ac27061d1df3222cd5fa0734df74113",
       "minApp": "0.2.9",
       "tags": [
         "网盘"
