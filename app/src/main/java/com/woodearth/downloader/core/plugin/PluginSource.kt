@@ -20,26 +20,44 @@ import java.security.MessageDigest
  */
 object PluginSource {
 
-    /** 清单地址。清单改了用户立刻能看到，不用发版。 */
-    private const val MANIFEST =
+    /** GitHub 上的清单。国内基本打不开，只作备用。 */
+    private const val MANIFEST_GH =
         "https://raw.githubusercontent.com/TinyAII/woodearth-downloader/main/plugins/plugins.json"
 
+    /** Gitee 上的同一份清单。自有仓库，国内直连，实测 0.5 秒左右。 */
+    private const val MANIFEST_GITEE =
+        "https://gitee.com/ctsq/woodearth-downloader/raw/main/plugins/plugins.json"
+
     /**
-     * 加速前缀，按顺序尝试，最后一个是直连。
-     * 实测（2026-12）：ghfast 1.3s、gh-proxy 1.9s、ghproxy 8.4s、直连不通。
+     * 按顺序尝试，第一个通的就用。
+     *
+     * 实测（2026-12）：Gitee 0.5s，ghfast 时通时挂（挂的时候 20s 超时），
+     * gh-proxy 0.7s，ghproxy 4s 以上，GitHub 直连不通。
+     * 所以 Gitee 排第一——自有仓库不会被第三方加速站拖死；
+     * 其余几条只是它万一抽风时的退路。
      */
+    /** 加速前缀，只用于 GitHub 地址（插件包还放在 GitHub release 上）。 */
     private val MIRRORS = listOf(
-        "https://ghfast.top/",
         "https://gh-proxy.com/",
-        "https://ghproxy.net/",
-        "",
+        "https://ghfast.top/",
+    )
+
+    private val MANIFEST_SOURCES = listOf(
+        MANIFEST_GITEE,
+        "https://gh-proxy.com/" + MANIFEST_GH,
+        "https://ghfast.top/" + MANIFEST_GH,
+        MANIFEST_GH,
     )
 
     /** release 里的附件清单（含下载次数）。改了 release 只要改这个 tag。 */
     private const val ASSETS_API =
         "https://api.github.com/repos/TinyAII/woodearth-downloader/releases/tags/plugin-store"
 
-    private const val TIMEOUT_MS = 20_000
+    /**
+     * 单个源的超时。以前是 20 秒，一个源挂掉用户就要干等 20 秒才换下一个；
+     * 清单只有几 KB，6 秒拿不到基本就是这条通道废了，赶紧换。
+     */
+    private const val TIMEOUT_MS = 6_000
     private const val MAX_PACK = 8 * 1024 * 1024
     private const val UA = "UniverseDownloader-PluginSource"
 
@@ -67,13 +85,21 @@ object PluginSource {
     private fun cacheFile(context: Context) = File(context.filesDir, "plugin-source.json")
     private fun stampFile(context: Context) = File(context.filesDir, "plugin-source.at")
 
+    /** 上次缓存的清单（只解析，不联网）。给界面做「秒开」用。 */
+    fun cached(context: Context): List<Entry>? =
+        runCatching {
+            cacheFile(context).takeIf { it.isFile }?.readText()
+        }.getOrNull()?.let { text ->
+            runCatching { parse(text) }.getOrNull()
+        }
+
     /** 上次成功拉取的时间，用来在界面上说「几分钟前更新」。 */
     fun lastFetched(context: Context): Long =
         stampFile(context).takeIf { it.isFile }?.let { runCatching { it.readText().toLong() }.getOrNull() } ?: 0L
 
     /** 拉清单。网络失败就退回缓存，让用户至少能看到上次的列表。 */
     suspend fun fetch(context: Context): Result<Snapshot> = withContext(Dispatchers.IO) {
-        val text = runCatching { getText(MANIFEST) }.getOrNull()
+        val text = runCatching { getManifest() }.getOrNull()
         if (text != null) {
             val entries = runCatching { parse(text) }.getOrElse {
                 return@withContext Result.failure(IOException("清单格式不对：${it.message}"))
@@ -211,8 +237,16 @@ object PluginSource {
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
-    /** 把地址套上加速前缀逐个试。地址本身已经是加速地址时原样用。 */
+    /**
+     * 把地址套上加速前缀逐个试。
+     *
+     * 只有 GitHub 的地址需要套：Gitee 是自有仓库，直连就快，
+     * 套上第三方代理反而多绕一跳。
+     */
     private fun candidates(raw: String): List<String> {
+        if (!raw.contains("raw.githubusercontent.com") && !raw.contains("github.com/")) {
+            return listOf(raw)
+        }
         if (MIRRORS.any { it.isNotEmpty() && raw.startsWith(it) }) return listOf(raw)
         return MIRRORS.map { prefix -> prefix + raw }
     }
@@ -240,6 +274,19 @@ object PluginSource {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** 逐个试清单源。Gitee 地址本身就是完整地址，不能再套加速前缀。 */
+    private fun getManifest(): String {
+        var last: Exception? = null
+        for (src in MANIFEST_SOURCES) {
+            try {
+                return getText(src)
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        throw last ?: IOException("网络不可用")
     }
 
     private fun getText(raw: String): String {

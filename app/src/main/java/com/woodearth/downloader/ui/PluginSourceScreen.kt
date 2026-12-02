@@ -60,7 +60,16 @@ fun PluginSourceScreen(onBack: () -> Unit) {
     var pending by remember { mutableStateOf<PluginPack.Package?>(null) }
 
     fun load() {
-        loading = true
+        // 先拿上次的清单秒开：网络好的时候用户几乎看不到等待，
+        // 网络差的时候也不至于对着一片空白转圈。刷新在后台继续做。
+        if (entries.isEmpty()) {
+            PluginSource.cached(context)?.let { cachedEntries ->
+                entries = cachedEntries
+                fromCache = true
+                loading = false
+            }
+        }
+        loading = entries.isEmpty()
         error = null
         scope.launch {
             PluginSource.fetch(context)
@@ -79,7 +88,9 @@ fun PluginSourceScreen(onBack: () -> Unit) {
                     }
                 }
                 .onFailure {
-                    error = it.message ?: "加载失败"
+                    // 已经有缓存撑着就不弹错误，只在状态行写「离线」
+                    if (entries.isEmpty()) error = it.message ?: "加载失败"
+                    else fromCache = true
                     loading = false
                 }
         }

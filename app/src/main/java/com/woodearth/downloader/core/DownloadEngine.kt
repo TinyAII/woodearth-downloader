@@ -285,13 +285,31 @@ class DownloadEngine(
             )
 
             if (cancelled) android.util.Log.i("Pause", "settled ${initial.id}")
-            when {
+            val outcome = when {
                 // 暂停优先：abort 掐断连接必然抛异常，不能记成失败
                 cancelled -> finished.copy(status = TaskStatus.Paused)
                 failure != null -> finished.copy(status = TaskStatus.Failed, error = failure.message ?: "下载失败")
-                finished.segments.all { it.done } -> finished.copy(status = TaskStatus.Done)
+                finished.segments.all { it.done } -> {
+                    // 分段都报完成，但磁盘上未必真有这么多字节：服务器回了错误页、
+                    // 或者被中间设备改写，长度对得上内容却是坏的。
+                    // 这里核一次文件大小，对不上就当失败，别把一个坏文件标成「已完成」。
+                    val onDisk = runCatching { target.length() }.getOrDefault(-1L)
+                    if (finished.totalBytes > 0 && onDisk != finished.totalBytes) {
+                        android.util.Log.w(
+                            "Verify",
+                            "size mismatch id=" + initial.id + " expect=" + finished.totalBytes + " actual=" + onDisk
+                        )
+                        finished.copy(
+                            status = TaskStatus.Failed,
+                            error = "文件不完整（磁盘 ${onDisk} 字节，应为 ${finished.totalBytes} 字节），可重下"
+                        )
+                    } else {
+                        finished.copy(status = TaskStatus.Done)
+                    }
+                }
                 else -> finished.copy(status = TaskStatus.Paused)
-            }.also {
+            }
+            outcome.also {
                 current.set(it)
                 onUpdate(it)
             }
