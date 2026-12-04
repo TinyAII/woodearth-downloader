@@ -674,9 +674,9 @@ internal fun GeneralSettingsPage(onBack: () -> Unit) {
             "剪贴板提示", "复制链接后回到 App，提示新建任务", prefs.clipboardWatch
         ) { save(prefs.copy(clipboardWatch = it)) }
         SettingsRule()
-        SettingsTitleWithValue("启动页", if (prefs.startTab == 0) "插件" else "下载")
+        SettingsTitleWithValue("启动页", startTabLabel(prefs.startTab))
         SettingsChips {
-            listOf(0 to "插件", 1 to "下载").forEach { (value, label) ->
+            listOf(0 to "插件", 1 to "浏览器", 2 to "下载").forEach { (value, label) ->
                 SettingsChip(label, prefs.startTab == value) {
                     save(prefs.copy(startTab = value))
                 }
@@ -789,4 +789,11 @@ internal fun conflictText(value: Int): String = when (value) {
     1 -> "覆盖"
     2 -> "跳过"
     else -> "自动改名"
+}
+
+/** 启动页索引的显示名。跟着 MainActivity.TABS 的顺序走。 */
+internal fun startTabLabel(value: Int): String = when (value) {
+    1 -> "浏览器"
+    2 -> "下载"
+    else -> "插件"
 }

@@ -110,8 +110,15 @@ data class SpeedSample(val at: Long, val bytesPerSec: Long)
  */
 data class EngineConfig(
     val segments: Int = 32,
-    /** 每次下几个连接。**0 表示自动**：从 4 条起步，按目标服务器的实际表现逐级加。 */
-    val connections: Int = 32,
+    /**
+     * 每次下几个连接。**0 表示自动**：从 4 条起步，按目标服务器的实际表现逐级加。
+     *
+     * 默认给 0（自动），不是 32。以前默认 32，结果是**自动调节逻辑形同不存在**
+     * （只有 <=0 才走 adjustConnections），每个任务一上来就开 32 条连接，
+     * 服务器直接把这个 IP 当异常访问限流——实测吞吐掉到 0.09 MB/s，
+     * 而同一台手机单连接能跑 10.5 MB/s。慢的根源在这里，不在网络。
+     */
+    val connections: Int = 0,
     /** 自动模式下最多加到几条。 */
     val autoMaxConnections: Int = 16,
     /** 文件小于这个尺寸不切分：小文件多线程反而更慢。 */

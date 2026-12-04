@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Settings
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.woodearth.downloader.ui.Accent
 import com.woodearth.downloader.ui.Bg
+import com.woodearth.downloader.ui.BrowserScreen
 import com.woodearth.downloader.ui.CardBg
 import com.woodearth.downloader.ui.DownloadsScreen
 import com.woodearth.downloader.ui.PluginDrawer
@@ -76,6 +78,10 @@ object LaunchIntake {
     val pluginRepo = MutableStateFlow<String?>(null)
     /** 外部要求打开某个插件的详情页（插件 id）。 */
     val pluginDetail = MutableStateFlow<String?>(null)
+    /** 外部要求浏览器直接打开某网址（深链 / 测试）。 */
+    val browseUrl = MutableStateFlow<String?>(null)
+    /** 测试用：以电脑版打开。 */
+    val desktop = MutableStateFlow(false)
 }
 
 class MainActivity : ComponentActivity() {
@@ -114,6 +120,9 @@ class MainActivity : ComponentActivity() {
         if (i?.getBooleanExtra("pauseAll", false) == true) LaunchIntake.pauseAll.value = true
         if (i?.getBooleanExtra("pluginSource", false) == true) LaunchIntake.pluginSource.value = true
         if (i?.getBooleanExtra("addPlugin", false) == true) LaunchIntake.addPlugin.value = true
+        i?.getStringExtra("browseUrl")?.takeIf { it.isNotBlank() }
+            ?.let { LaunchIntake.browseUrl.value = it }
+        if (i?.getBooleanExtra("browseDesktop", false) == true) LaunchIntake.desktop.value = true
         i?.getStringExtra("pluginRepo")?.takeIf { it.isNotBlank() }?.let {
             LaunchIntake.pluginRepo.value = it
         }
@@ -156,6 +165,8 @@ private val AppColorScheme = lightColorScheme(
 private val TABS = listOf(
     // 插件工作在第一位：这个 App 的主线是「用插件」，下载只是它的结果
     Tab(Icons.Outlined.Extension, "插件"),
+    // 浏览器紧挨着插件：它和「插件」同属「去找文件」，下载是「文件正在来」
+    Tab(Icons.Outlined.Public, "浏览器"),
     Tab(Icons.Outlined.Download, "下载"),
     Tab(Icons.Outlined.Widgets, "管理"),
     Tab(Icons.Outlined.Settings, "设置"),
@@ -258,22 +269,33 @@ private fun AppRoot(initialTab: Int = 0) {
             ) {
                 when (tab) {
                     0 -> PluginWorkspaceScreen(
-                        onManagePlugins = { tab = 2 },
+                        onManagePlugins = { tab = 3 },
                         // 工作台只管用；配置在「管理」里，切过去并打开详情
                         onOpenDetail = { plugin ->
                             LaunchIntake.pluginDetail.value = plugin.id
-                            tab = 2
+                            tab = 3
                         }
                     )
 
-                    1 -> DownloadsScreen()
-                    2 -> PluginsScreen()
+                    1 -> {
+                        var browserUrl by remember { mutableStateOf("") }
+                        LaunchedEffect(Unit) {
+                            LaunchIntake.browseUrl.collect { u ->
+                                if (u.isNullOrBlank()) return@collect
+                                browserUrl = u
+                                LaunchIntake.browseUrl.value = null
+                            }
+                        }
+                        BrowserScreen(initialUrl = browserUrl, startDesktop = LaunchIntake.desktop.value)
+                    }
+                    2 -> DownloadsScreen()
+                    3 -> PluginsScreen()
                     else -> SettingsScreen()
                 }
             }
         }
 
-        PluginDrawer(onManagePlugins = { tab = 2 })
+        PluginDrawer(onManagePlugins = { tab = 3 })
 
         // 任务详情盖在最上层（含底部导航），所以和抽屉一样画在 Scaffold 之后
         TaskDetailScreen()

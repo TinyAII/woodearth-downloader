@@ -20,11 +20,34 @@ object Settings {
     private const val KEY_WIFI_ONLY = "wifiOnly"
     private const val KEY_AUTO_CAP = "autoMaxConnections"
 
+    /** 一次性迁移的标记：老版本把「连接数」默认成 32，那批用户要被迁到自动模式。 */
+    private const val KEY_MIGRATED_AUTO = "migratedAutoConn"
+
+    /** 老版本写死的连接数默认值。只有等于它的旧设置才会被迁移。 */
+    private const val LEGACY_HARDCODED_CONNECTIONS = 32
+
     fun load(context: Context): EngineConfig {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         // 默认值取自 EngineConfig，不要在这里重复写死数字——
         // 之前就是这里写着 16/8，改了模型默认值却不生效。
         val defaults = EngineConfig()
+
+        // 老版本默认 connections=32（不是自动），实测会把服务器打出限流：
+        // 同一台手机单连接 10.5 MB/s，开 32 条后掉到 0.09 MB/s。
+        // 把「仍然是 32 且从没主动改过」的用户迁到自动模式。
+        // 只迁一次；之后用户自己在设置里改成 32，就按他选的来。
+        if (!p.getBoolean(KEY_MIGRATED_AUTO, false)) {
+            val saved = p.getInt(KEY_CONNECTIONS, -1)
+            if (saved == LEGACY_HARDCODED_CONNECTIONS) {
+                p.edit()
+                    .putBoolean(KEY_MIGRATED_AUTO, true)
+                    .putInt(KEY_CONNECTIONS, 0)
+                    .apply()
+            } else {
+                p.edit().putBoolean(KEY_MIGRATED_AUTO, true).apply()
+            }
+        }
+
         return EngineConfig.clamp(
             segments = p.getInt(KEY_SEGMENTS, defaults.segments),
             connections = p.getInt(KEY_CONNECTIONS, defaults.connections),
@@ -96,7 +119,7 @@ data class UiPrefs(
     val haptics: Boolean = true,
     /** 减弱动画 */
     val reduceMotion: Boolean = false,
-    /** 启动后停在哪个页签：0 插件，1 下载 */
+    /** 启动后停在哪个页签：0 插件，1 浏览器，2 下载 */
     val startTab: Int = 0,
     /** 复制链接后回到 App 提示新建任务 */
     val clipboardWatch: Boolean = false,
@@ -105,6 +128,16 @@ data class UiPrefs(
 fun loadUiPrefs(context: Context): UiPrefs {
     val p = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
     val d = UiPrefs()
+
+    // 底部导航在 0.4.0 插了「浏览器」(索引 1)，原来的「下载」从 1 变成 2。
+    // 老用户存的 startTab=1 是「下载」，不迁的话一启动就停在浏览器页。
+    // 用一次性标记，迁完就不再动；之后用户自己选 1（浏览器）是有效选择。
+    if (!p.getBoolean("migratedStartTab", false)) {
+        val saved = p.getInt("startTab", -1)
+        if (saved == 1) p.edit().putInt("startTab", 2).putBoolean("migratedStartTab", true).apply()
+        else p.edit().putBoolean("migratedStartTab", true).apply()
+    }
+
     return UiPrefs(
         completionAction = p.getInt("completionAction", d.completionAction),
         notifyProgress = p.getBoolean("notifyProgress", d.notifyProgress),

@@ -55,69 +55,55 @@ class DownloadEngine(
         headers: Map<String, String> = emptyMap(),
         proxy: Proxy? = null,
     ): ProbeResult = withContext(Dispatchers.IO) {
-        // 先 HEAD：拿 Content-Length 与 Accept-Ranges，不传正文
-        var length = -1L
-        var rangeOk = false
-        var finalUrl = url
-        var name: String? = null
-
-        // 服务器拒绝时也算「不确定」，别把错误页当成文件
-        var rejected = 0
-
+        // 探测一律用 GET + Range:0-0。
+        //
+        // 以前是先发 HEAD，拿不到再补一次 Range——一批站点直接废掉：
+        // 有的服务器禁止 HEAD（回 403），有的把 HEAD 302 指回自己形成死循环
+        // （HttpURLConnection 跟到第 20 次就抛 "Too many follow-up requests"）。
+        // 同一个地址用 GET 却完全正常。多花一次请求，换来不误判。
+        val conn = open(url, headers, proxy)
+        conn.setRequestProperty("Range", "bytes=0-0")
+        var code = 0
+        var contentRange: String? = null
         try {
-            val conn = open(url, headers, proxy)
-            conn.requestMethod = "HEAD"
             conn.connect()
-            val code = conn.responseCode
-            finalUrl = conn.url.toString()
-            if (code in 200..299) {
-                length = conn.contentLengthLong
-                rangeOk = conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true
-                name = fileNameFrom(conn.url.toString(), conn.getHeaderField("Content-Disposition"))
-            } else {
-                // 403/404 的错误页往往只有 1 字节，照单全收会建出一个 1 字节的假任务
-                rejected = code
-            }
-            conn.disconnect()
+            code = conn.responseCode
+            contentRange = conn.getHeaderField("Content-Range")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // HEAD 不通不要紧，下面的 Range 实测会兜底
+        } catch (e: Exception) {
+            conn.disconnect()
+            throw if (e is java.net.ProtocolException) {
+                IOException("这个地址跳转异常（服务器反复跳回自己），换个地址或链接试试", e)
+            } else {
+                e
+            }
         }
 
-        // HEAD 拿不到长度，或不确定支持分段时，用 1 字节 Range 实测
-        if (length <= 0 || !rangeOk) {
-            val conn = open(url, headers, proxy)
-            conn.setRequestProperty("Range", "bytes=0-0")
-            conn.connect()
-            val code = conn.responseCode
-            val contentRange = conn.getHeaderField("Content-Range")
-            if (code >= 400) {
-                conn.disconnect()
-                throw HttpStatusException(code, "服务器拒绝：HTTP $code")
-            }
-            if (code == HttpURLConnection.HTTP_PARTIAL && contentRange != null) {
-                rangeOk = true
-                val total = contentRange.substringAfterLast('/', "").trim().toLongOrNull()
-                if (total != null && total > 0) length = total
-            } else if (length <= 0) {
-                length = conn.contentLengthLong
-            }
-            if (name.isNullOrEmpty()) {
-                fileNameFrom(conn.url.toString(), conn.getHeaderField("Content-Disposition"))
-                    ?.let { name = it }
-            }
-            finalUrl = conn.url.toString()
-            // 拿完头立刻断开，不要读正文（不支持 Range 的服务器会传整个文件）
+        if (code >= 400) {
             conn.disconnect()
+            throw HttpStatusException(code, "服务器拒绝：HTTP $code")
         }
+
+        val finalUrl = conn.url.toString()
+        // 206 且带 Content-Range 才算真支持分段
+        val rangeOk = code == HttpURLConnection.HTTP_PARTIAL && contentRange != null
+        var length = -1L
+        if (rangeOk) {
+            // Content-Range: bytes 0-0/12345 → 取斜杠后面的总长度
+            length = contentRange!!.substringAfterLast('/', "").trim().toLongOrNull() ?: -1L
+        }
+        if (length <= 0) {
+            // 不支持分段（整份返回 200）时，Content-Length 就是总长
+            length = conn.contentLengthLong
+        }
+        val name = fileNameFrom(finalUrl, conn.getHeaderField("Content-Disposition"))
+
+        // 只要响应头，正文一个字节都不读：不支持 Range 的服务器会准备传整个文件
+        conn.disconnect()
 
         if (length <= 0) {
-            throw if (rejected > 0) {
-                HttpStatusException(rejected, "服务器拒绝：HTTP $rejected")
-            } else {
-                IOException("无法确定文件大小，可能是不支持直接下载的页面")
-            }
+            throw IOException("无法确定文件大小，可能是不支持直接下载的页面")
         }
 
         ProbeResult(
@@ -532,6 +518,15 @@ class DownloadEngine(
         return cleaned.ifEmpty { "download-${System.currentTimeMillis()}" }.take(180)
     }
 
-    private val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+    /**
+     * 默认 UA。
+     *
+     * 不要伪装成 Chrome。实测（2026-12）中科大、清华、阿里云这些镜像站
+     * 一看是浏览器 UA 就返回防盗链页面（Content-Type: text/html、chunked 无长度），
+     * 于是「无法确定文件大小」——而同一个地址用通用 UA 拿到的就是真文件。
+     * 伪装浏览器不但没好处，还把一大批直链挡在门外。
+     *
+     * 需要浏览器身份的场景（有些站点的下载页），由插件的 ua 字段单独指定。
+     */
+    private val USER_AGENT = "UniverseDownloader/1.0"
 }

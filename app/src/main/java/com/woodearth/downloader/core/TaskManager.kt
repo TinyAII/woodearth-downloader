@@ -152,6 +152,7 @@ object TaskManager {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                android.util.Log.e("Submit", "add failed: " + e.message, e)
                 withContext(Dispatchers.Main) { onError(e) }
             }
         }
