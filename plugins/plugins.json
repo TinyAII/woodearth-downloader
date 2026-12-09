@@ -71,6 +71,20 @@
         "游戏"
       ],
       "downloads": 0
+    },
+    {
+      "id": "shortvideo",
+      "name": "短视频解析",
+      "version": 4,
+      "author": "WoodEarth",
+      "desc": "粘贴 B站/抖音/快手/小红书链接，解析出标题、封面和视频直链。需自备 tinyaii API Key（免费注册）。",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v4.wdplugin",
+      "sha256": "811f657eb523d658ec60f4330b11ecfcf5ea613d3f2fbf306a361d54cfa68828",
+      "minApp": "0.2.9",
+      "tags": [
+        "视频"
+      ],
+      "downloads": 0
     }
   ]
 }
