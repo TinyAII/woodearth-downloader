@@ -75,11 +75,11 @@
     {
       "id": "shortvideo",
       "name": "短视频解析",
-      "version": 4,
+      "version": 7,
       "author": "WoodEarth",
-      "desc": "粘贴 B站/抖音/快手/小红书链接，解析出标题、封面和视频直链。需自备 tinyaii API Key（免费注册）。",
-      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v4.wdplugin",
-      "sha256": "811f657eb523d658ec60f4330b11ecfcf5ea613d3f2fbf306a361d54cfa68828",
+      "desc": "粘贴整段分享文案自动提取链接，解析出标题、封面和直链，一键推送下载。需自备 tinyaii API Key。",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v7.wdplugin",
+      "sha256": "3c77c53d4cc481ea921d19e75b73337366ad821a45e82504a59cc581b8a96c37",
       "minApp": "0.2.9",
       "tags": [
         "视频"
