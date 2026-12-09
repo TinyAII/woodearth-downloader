@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-01",
+  "updated": "2026-12-09",
   "plugins": [
     {
       "id": "quark-web",
@@ -61,11 +61,11 @@
     {
       "id": "mcpe-life",
       "name": "MCPE Life",
-      "version": 4,
+      "version": 5,
       "author": "WoodEarth",
-      "desc": "Minecraft 基岩版 APK：全部分类合并、搜索、正式/测试筛选，含「无音乐」「arm64」「iOS」变体标记。",
-      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/mcpe-life-v4.wdplugin",
-      "sha256": "b2b16d1fb0cd9664be40467d4f4587e2020e0b035d2cfb9a9713362faf1331e2",
+      "desc": "首屏只抓最新分类（快），老版本按需加载，结果本地缓存 30 分钟。",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/mcpe-life-v5.wdplugin",
+      "sha256": "9be4481deff1b1cad7b8ecaededdf9ba44ffb01c7004898fb6482069d8eed442",
       "minApp": "0.2.9",
       "tags": [
         "游戏"
