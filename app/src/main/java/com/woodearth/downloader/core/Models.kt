@@ -160,8 +160,14 @@ data class EngineConfig(
         /** 同时任务数档位。 */
         val CONCURRENT_PRESETS = listOf(1, 2, 3, 5)
 
-        /** 自动模式的上限档位。 */
-        val AUTO_CAP_PRESETS = listOf(8, 16, 24, 32)
+        /** 自动模式的上限档位。引擎侧的钳制范围是 2..64，这里不能超出。 */
+        val AUTO_CAP_PRESETS = listOf(8, 16, 24, 32, 64)
+
+        /** 自动上限的合法范围，和 DownloadEngine 里的 coerceIn 保持一致。 */
+        val AUTO_CAP_RANGE = 2..64
+
+        /** 同时下载任务数的上限。每个任务还会各开连接，乘起来才是真实占用。 */
+        const val MAX_TASKS = 16
 
         /** 自动模式起步连接数。 */
         const val AUTO_START = 4
@@ -187,7 +193,8 @@ data class EngineConfig(
                 connectTimeoutMs = connectTimeoutMs.coerceIn(5_000, 60_000),
                 retryCount = retryCount.coerceIn(0, 5),
                 onConflict = onConflict.coerceIn(0, 2),
-                maxConcurrentTasks = maxConcurrentTasks.coerceIn(1, 5),
+                // 以前钳到 5，自定义填多少都会被压回去，等于白填。
+                maxConcurrentTasks = maxConcurrentTasks.coerceIn(1, MAX_TASKS),
                 wifiOnly = wifiOnly,
                 autoMaxConnections = autoMaxConnections.coerceIn(2, 64),
             )

@@ -12,8 +12,8 @@ android {
         applicationId = "com.woodearth.downloader"
         minSdk = 29
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.4.0"
+        versionCode = 24
+        versionName = "0.5.0"
     }
 
     buildTypes {

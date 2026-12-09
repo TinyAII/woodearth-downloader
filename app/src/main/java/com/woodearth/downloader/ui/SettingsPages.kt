@@ -138,6 +138,10 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
                         persist()
                     }
                 }
+                SettingsChip(
+                    if (autoCap in EngineConfig.AUTO_CAP_PRESETS) "自定义" else "$autoCap",
+                    autoCap !in EngineConfig.AUTO_CAP_PRESETS
+                ) { custom = 3 }
             }
         }
         SettingsRule()
@@ -165,6 +169,11 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
                     persist()
                 }
             }
+            SettingsChip(
+                if (maxTasks in EngineConfig.CONCURRENT_PRESETS) "自定义"
+                else "$maxTasks 个",
+                maxTasks !in EngineConfig.CONCURRENT_PRESETS
+            ) { custom = 4 }
         }
 
         // ------------------------------------------------ 稳定性
@@ -229,6 +238,8 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
         val (title, hint, max, value) = when (which) {
             0 -> listOf("分片数", "1-512", "3", "$segments")
             1 -> listOf("连接数", "1-512", "3", "$connections")
+            3 -> listOf("自动上限", "2-64", "2", "$autoCap")
+            4 -> listOf("同时下载", "1-${EngineConfig.MAX_TASKS} 个任务", "2", "$maxTasks")
             else -> listOf("限速 (MB/s)", "0 表示不限速", "3", "${speed / MB}")
         }
         NumberDialog(
@@ -237,15 +248,22 @@ internal fun DownloadSettingsPage(onBack: () -> Unit) {
             hint = hint,
             maxDigits = max.toInt(),
             validate = { n ->
-                if (which == 0) n in EngineConfig.RANGE
-                else if (which == 1) n in 1..EngineConfig.MAX_VALUE
-                else n in 0..999
+                when (which) {
+                    0 -> n in EngineConfig.RANGE
+                    1 -> n in 1..EngineConfig.MAX_VALUE
+                    // 和引擎侧的 coerceIn(2, 64) 对齐，给超出的值会被静默压回去
+                    3 -> n in EngineConfig.AUTO_CAP_RANGE
+                    4 -> n in 1..EngineConfig.MAX_TASKS
+                    else -> n in 0..999
+                }
             },
             onDismiss = { custom = null },
             onConfirm = { n ->
                 when (which) {
                     0 -> segments = n
                     1 -> connections = n
+                    3 -> autoCap = n
+                    4 -> maxTasks = n
                     else -> speed = n * MB
                 }
                 persist()

@@ -89,6 +89,18 @@ class MainActivity : ComponentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    override fun onDestroy() {
+        // 浏览器实例是进程级持有的，Activity 真要销毁时得放掉，不然整页 WebView 跟着泄漏。
+        // 只在 isChangingConfigurations 为 false 时清理，转屏之类的重建不要误杀。
+        if (!isChangingConfigurations) {
+            runCatching {
+                WebHolder.slot.value?.destroy()
+            }
+            WebHolder.slot.value = null
+        }
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -161,6 +173,17 @@ private val AppColorScheme = lightColorScheme(
     surfaceVariant = CardBg,
     onSurfaceVariant = TextSub,
 )
+
+/**
+ * 浏览器 WebView 的存放处。
+ *
+ * 放在文件级而不是页面里：页签切走时组合会销毁，实例跟着没了，
+ * 用户逛到一半去看一眼下载进度、回来就回到首页。实例留在这里，页面和历史都还在。
+ * 进程退出或 Activity 真正销毁时由 onDestroy 清掉。
+ */
+object WebHolder {
+    val slot = androidx.compose.runtime.mutableStateOf<android.webkit.WebView?>(null)
+}
 
 private val TABS = listOf(
     // 插件工作在第一位：这个 App 的主线是「用插件」，下载只是它的结果
@@ -286,7 +309,11 @@ private fun AppRoot(initialTab: Int = 0) {
                                 LaunchIntake.browseUrl.value = null
                             }
                         }
-                        BrowserScreen(initialUrl = browserUrl, startDesktop = LaunchIntake.desktop.value)
+                        BrowserScreen(
+                            initialUrl = browserUrl,
+                            startDesktop = LaunchIntake.desktop.value,
+                            webViewSlot = WebHolder.slot
+                        )
                     }
                     2 -> DownloadsScreen()
                     3 -> PluginsScreen()
