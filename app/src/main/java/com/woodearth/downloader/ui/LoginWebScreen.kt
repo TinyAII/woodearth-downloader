@@ -144,8 +144,12 @@ fun LoginWebScreen(
                                 "没拿到登录 cookie，已关闭；插件那边会显示未登录",
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
-                            onBack()
                         }
+                        // 不管拿没拿到都要关。
+                        // 只在 n == 0 时关的话，插件调起的登录页（ScriptPluginScreen）
+                        // 永远走不到 ask.finish()，插件收不到条数，页面就卡在那儿
+                        // —— 表现就是点了完成没反应。
+                        onBack()
                     }
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
