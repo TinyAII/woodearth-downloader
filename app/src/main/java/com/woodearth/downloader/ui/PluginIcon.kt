@@ -55,7 +55,7 @@ fun PluginIcon(
             .background(
                 if (bitmap != null) Color.White
                 else if (enabled) Accent.copy(alpha = 0.1f)
-                else Color(0xFFEDEFF3)
+                else TrackColor
             ),
         contentAlignment = Alignment.Center
     ) {

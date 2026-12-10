@@ -67,7 +67,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 行分隔线。全站同一个色值。 */
-private val DetailLine = Color(0xFFE1E5EC)
+private val DetailLine: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = DividerColor
 
 /**
  * 插件详情。
@@ -229,7 +230,7 @@ fun PluginDetailScreen(
                         checkedThumbColor = CardBg,
                         checkedTrackColor = Accent,
                         uncheckedThumbColor = CardBg,
-                        uncheckedTrackColor = Color(0xFFD5DAE2),
+                        uncheckedTrackColor = TrackColor,
                         uncheckedBorderColor = Color(0x00000000)
                     )
                 )
@@ -541,7 +542,7 @@ private fun PluginConfigSection(plugin: Plugin) {
                             checkedThumbColor = CardBg,
                             checkedTrackColor = Accent,
                             uncheckedThumbColor = CardBg,
-                            uncheckedTrackColor = Color(0xFFD5DAE2),
+                            uncheckedTrackColor = TrackColor,
                             uncheckedBorderColor = Color(0x00000000)
                         )
                     )

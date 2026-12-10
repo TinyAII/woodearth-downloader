@@ -350,8 +350,8 @@ fun NewTaskSheet(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Accent,
                     contentColor = Color.White,
-                    disabledContainerColor = Color(0xFFE6E9EF),
-                    disabledContentColor = Color(0xFFA4ABB8)
+                    disabledContainerColor = TrackColor,
+                    disabledContentColor = TextSub
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -423,7 +423,7 @@ fun NewTaskSheet(
                             },
                             colors = CheckboxDefaults.colors(
                                 checkedColor = Accent,
-                                uncheckedColor = Color(0xFFC6CBD4),
+                                uncheckedColor = TrackColor,
                                 checkmarkColor = Color.White
                             )
                         )
@@ -464,8 +464,8 @@ fun NewTaskSheet(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Accent,
                         contentColor = Color.White,
-                        disabledContainerColor = Color(0xFFE6E9EF),
-                        disabledContentColor = Color(0xFFA4ABB8)
+                        disabledContainerColor = TrackColor,
+                        disabledContentColor = TextSub
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -711,7 +711,7 @@ private fun MiniChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) Accent else Color(0xFFF1F3F6))
+            .background(if (selected) Accent else TrackColor)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {

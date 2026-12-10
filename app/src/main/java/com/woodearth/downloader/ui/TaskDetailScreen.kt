@@ -91,7 +91,8 @@ object TaskDetailState {
     var openId by mutableStateOf<String?>(null)
 }
 
-private val HEADER_BG = Color(0xFFEDEFF3)
+private val HEADER_BG: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = TrackColor
 
 @Composable
 fun TaskDetailScreen() {
@@ -619,6 +620,8 @@ private fun GeneralContent(task: DownloadTask) {
 @Composable
 private fun DonutChart(parts: List<Pair<Long, Color>>, modifier: Modifier) {
     val total = parts.sumOf { it.first }
+    // 同上：Canvas 内读不了 @Composable getter
+    val track = TRACK
     Canvas(modifier) {
         val stroke = 18.dp.toPx()
         val inset = stroke / 2f
@@ -628,7 +631,7 @@ private fun DonutChart(parts: List<Pair<Long, Color>>, modifier: Modifier) {
         )
         if (total <= 0L) {
             drawArc(
-                color = TRACK,
+                color = track,
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -991,6 +994,9 @@ private fun axisMax(samples: List<SpeedSample>): Long {
 @Composable
 private fun SpeedChart(samples: List<SpeedSample>, modifier: Modifier) {
     val maxV = axisMax(samples).toFloat()
+    // 绘制 lambda 是 DrawScope，读不了 @Composable getter，先取好
+    val accent = Accent
+    val grid = DividerColor
     Canvas(modifier) {
         val w = size.width
         val h = size.height
@@ -999,7 +1005,7 @@ private fun SpeedChart(samples: List<SpeedSample>, modifier: Modifier) {
         for (i in 0..2) {
             val y = h * i / 2f
             drawLine(
-                color = Color(0xFFE3E7EC),
+                color = grid,
                 start = Offset(0f, y),
                 end = Offset(w, y),
                 strokeWidth = 1f,
@@ -1027,19 +1033,19 @@ private fun SpeedChart(samples: List<SpeedSample>, modifier: Modifier) {
         drawPath(
             path = area,
             brush = Brush.verticalGradient(
-                listOf(Accent.copy(alpha = 0.20f), Accent.copy(alpha = 0.02f))
+                listOf(accent.copy(alpha = 0.20f), accent.copy(alpha = 0.02f))
             )
         )
         drawPath(
             path = line,
-            color = Accent,
+            color = accent,
             style = Stroke(
                 width = 2.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round
             )
         )
-        drawCircle(Accent, radius = 3.5.dp.toPx(), center = points.last())
+        drawCircle(accent, radius = 3.5.dp.toPx(), center = points.last())
     }
 }
 
@@ -1111,10 +1117,14 @@ private fun InfoRow(
 
 // ---------------------------------------------------------------- 工具
 
-private val TRACK = Color(0xFFEDEFF3)
-private val SEG_DONE = Color(0xFF6B7280)
-private val SEG_PARTIAL = Color(0xFFAAB1BB)
-private val SEG_IDLE = Color(0xFFE3E7EC)
+private val TRACK: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = TrackColor
+private val SEG_DONE: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = TextSub
+private val SEG_PARTIAL: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = TextSub
+private val SEG_IDLE: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = DividerColor
 
 private fun statusLabel(s: TaskStatus): String = when (s) {
     TaskStatus.Running -> "下载中"
@@ -1124,6 +1134,7 @@ private fun statusLabel(s: TaskStatus): String = when (s) {
     TaskStatus.Failed -> "失败"
 }
 
+@Composable
 private fun statusColor(s: TaskStatus): Color = when (s) {
     TaskStatus.Running -> Accent
     TaskStatus.Queued -> TextSub

@@ -330,7 +330,7 @@ fun PluginPageScreen(
                                 },
                                 colors = CheckboxDefaults.colors(
                                     checkedColor = Accent,
-                                    uncheckedColor = Color(0xFFC6CBD4),
+                                    uncheckedColor = TrackColor,
                                     checkmarkColor = Color.White
                                 )
                             )
@@ -367,8 +367,8 @@ fun PluginPageScreen(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Accent,
                                 contentColor = Color.White,
-                                disabledContainerColor = Color(0xFFE6E9EF),
-                                disabledContentColor = Color(0xFFA4ABB8)
+                                disabledContainerColor = TrackColor,
+                                disabledContentColor = TextSub
                             ),
                             modifier = Modifier
                                 .weight(1f)

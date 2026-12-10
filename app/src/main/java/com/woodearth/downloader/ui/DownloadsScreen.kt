@@ -74,7 +74,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** 行分隔线。比 DividerColor 深一档——那个颜色压在 #F4F5F7 上几乎看不见。 */
-private val RowDivider = Color(0xFFE1E5EC)
+private val RowDivider: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = DividerColor
 
 /**
  * 左滑露出的删除区宽度。
@@ -481,7 +482,7 @@ private fun StatusPanel(
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(CardBg)
-                    .border(1.5.dp, Color(0xFFDDE2EA), CircleShape)
+                    .border(1.5.dp, DividerColor, CircleShape)
                     .clickable(enabled = actionable) {
                         if (canPause) onPauseAll() else onResumeAll()
                     },
@@ -667,6 +668,8 @@ private fun TaskRow(
 @Composable
 private fun RowActionButton(task: DownloadTask, onToggle: () -> Unit) {
     val running = task.status == TaskStatus.Running
+    // Canvas 的绘制 lambda 是 DrawScope，读不了 @Composable getter，先取好
+    val track = TrackColor
     val ring = when (task.status) {
         TaskStatus.Done -> Done
         TaskStatus.Failed -> Danger
@@ -689,7 +692,7 @@ private fun RowActionButton(task: DownloadTask, onToggle: () -> Unit) {
             )
             // 轨道
             drawArc(
-                color = Color(0xFFE6E9EF),
+                color = track,
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,

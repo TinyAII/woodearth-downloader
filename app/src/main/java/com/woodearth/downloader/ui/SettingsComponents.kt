@@ -54,7 +54,8 @@ internal object Space {
     val row = 13.dp
 }
 
-internal val SettingsDivider = Color(0xFFE7EAF0)
+internal val SettingsDivider: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = DividerColor
 
 /** 子页骨架：返回箭头 + 标题 + 可滚动内容。 */
 @Composable
@@ -230,7 +231,7 @@ internal fun SettingsSwitchRow(
                 checkedThumbColor = CardBg,
                 checkedTrackColor = Accent,
                 uncheckedThumbColor = CardBg,
-                uncheckedTrackColor = Color(0xFFD5DAE2),
+                uncheckedTrackColor = TrackColor,
                 uncheckedBorderColor = Color(0x00000000)
             )
         )
@@ -294,7 +295,7 @@ internal fun SettingsChip(text: String, selected: Boolean, onClick: () -> Unit) 
     Box(
         Modifier
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) Accent.copy(alpha = 0.10f) else Color(0xFFF0F2F6))
+            .background(if (selected) Accent.copy(alpha = 0.10f) else TrackColor)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
+import com.woodearth.downloader.ThemeState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -801,6 +802,46 @@ internal fun AboutSettingsPage(onBack: () -> Unit) {
         SettingsRule()
         SettingsValueRow("设备", "${Build.MANUFACTURER} ${Build.MODEL}", "排查问题时有用")
     }
+}
+
+/**
+ * 外观设置：深浅三档 + 浏览器网页是否跟着暗化。
+ *
+ * 改完立刻生效——外层 MaterialTheme 读的是 ThemeState，
+ * 这里同步写一份就行，不用重启也不用重建 Activity。
+ */
+@Composable
+internal fun AppearanceSettingsPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var prefs by remember { mutableStateOf(loadUiPrefs(context)) }
+
+    fun save(next: com.woodearth.downloader.core.UiPrefs) {
+        prefs = next
+        saveUiPrefs(context, next)
+        ThemeState.mode.value = next.themeMode
+    }
+
+    SettingsPage("外观", onBack) {
+        SettingsGroupLabel("主题")
+        SettingsRule()
+        SettingsTitleWithValue("深浅", themeLabel(prefs.themeMode))
+        SettingsChips {
+            listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEach { (value, label) ->
+                SettingsChip(label, prefs.themeMode == value) {
+                    save(prefs.copy(themeMode = value))
+                }
+            }
+        }
+        SettingsRule()
+
+    }
+}
+
+/** 主题档位的显示名。 */
+internal fun themeLabel(mode: Int): String = when (mode) {
+    1 -> "浅色"
+    2 -> "深色"
+    else -> "跟随系统"
 }
 
 internal fun conflictText(value: Int): String = when (value) {

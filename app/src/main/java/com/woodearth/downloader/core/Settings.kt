@@ -123,6 +123,8 @@ data class UiPrefs(
     val startTab: Int = 0,
     /** 复制链接后回到 App 提示新建任务 */
     val clipboardWatch: Boolean = false,
+    /** 主题：0 跟随系统，1 浅色，2 深色 */
+    val themeMode: Int = 0,
 )
 
 fun loadUiPrefs(context: Context): UiPrefs {
@@ -146,6 +148,7 @@ fun loadUiPrefs(context: Context): UiPrefs {
         reduceMotion = p.getBoolean("reduceMotion", d.reduceMotion),
         startTab = p.getInt("startTab", d.startTab),
         clipboardWatch = p.getBoolean("clipboardWatch", d.clipboardWatch),
+        themeMode = p.getInt("themeMode", d.themeMode).coerceIn(0, 2),
     )
 }
 
@@ -159,5 +162,6 @@ fun saveUiPrefs(context: Context, prefs: UiPrefs) {
         .putBoolean("reduceMotion", prefs.reduceMotion)
         .putInt("startTab", prefs.startTab)
         .putBoolean("clipboardWatch", prefs.clipboardWatch)
+        .putInt("themeMode", prefs.themeMode)
         .apply()
 }

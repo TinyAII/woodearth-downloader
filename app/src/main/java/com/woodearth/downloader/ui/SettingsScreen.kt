@@ -1,5 +1,6 @@
 package com.woodearth.downloader.ui
 
+import com.woodearth.downloader.ThemeState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -37,6 +38,7 @@ import com.woodearth.downloader.core.plugin.PluginManager
 
 /** 设置页：首页只放分类，点进去才是具体项。 */
 private enum class SettingsTab(val title: String) {
+    APPEARANCE("外观"),
     DOWNLOAD("下载"),
     NETWORK("网络"),
     BACKGROUND("后台与通知"),
@@ -96,6 +98,7 @@ fun SettingsScreen() {
                 onOpen = { page = it },
             )
 
+            SettingsTab.APPEARANCE -> AppearanceSettingsPage(onBack = { page = null })
             SettingsTab.DOWNLOAD -> DownloadSettingsPage(onBack = { page = null })
             SettingsTab.NETWORK -> NetworkSettingsPage(onBack = { page = null })
             SettingsTab.BACKGROUND -> BackgroundSettingsPage(onBack = { page = null })
@@ -131,6 +134,17 @@ private fun Home(
         )
 
         Column(Modifier.padding(horizontal = Space.page)) {
+            SettingsGroupLabel("外观")
+            SettingsRule()
+            SettingsNavRow(
+                "主题",
+                value = when (ThemeState.mode.value) {
+                    1 -> "浅色"
+                    2 -> "深色"
+                    else -> "跟随系统"
+                }
+            ) { onOpen(SettingsTab.APPEARANCE) }
+
             SettingsGroupLabel("下载")
             SettingsRule()
             SettingsNavRow("下载参数", value = engineLabel) { onOpen(SettingsTab.DOWNLOAD) }

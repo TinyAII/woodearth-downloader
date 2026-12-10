@@ -241,7 +241,11 @@ class DownloadEngine(
             val cap = config.autoMaxConnections.coerceIn(2, 64)
             val startAt = if (auto) minOf(com.woodearth.downloader.core.EngineConfig.AUTO_START, cap)
             else wantedConnections.coerceAtLeast(1)
-            val gate = Semaphore(startAt)
+            // 自动模式要能后来加连接，闸门上限必须是 cap，初始只放 startAt 个。
+            // 写成 Semaphore(startAt) 的话，adjustConnections 里第一次 release 就抛
+            // IllegalStateException("The number of released permits cannot be greater than 4")
+            // ——kotlinx 的 release 不允许超过构造时的许可总数。
+            val gate = if (auto) Semaphore(cap, cap - startAt) else Semaphore(startAt)
             val proxy = proxyOf(initial.options)
             val result = coroutineScope {
                 if (auto) {

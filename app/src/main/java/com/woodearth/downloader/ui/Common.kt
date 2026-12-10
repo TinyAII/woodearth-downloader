@@ -114,8 +114,8 @@ fun FileTile(fileName: String) {
         "zip", "rar", "7z", "tar", "gz", "xz" -> Color(0xFF2F6BFF)
         "pdf", "doc", "docx", "txt", "epub", "md" -> Color(0xFF0891B2)
         "apk" -> Color(0xFF12A150)
-        "bin", "iso", "img" -> Color(0xFF6B7280)
-        else -> Color(0xFF6B7280)
+        "bin", "iso", "img" -> TextSub
+        else -> TextSub
     }
     Box(
         Modifier
@@ -176,6 +176,10 @@ fun SegmentBar(
     height: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
+    // 颜色必须在组合上下文里先取好：Canvas 的绘制 lambda 是 DrawScope，
+    // 那里读不了 @Composable getter。
+    val trackColor = TrackColor
+    val accentColor = Accent
     Canvas(modifier.fillMaxWidth().height(height)) {
         val segments = task.segments
         if (segments.isEmpty()) return@Canvas
@@ -186,7 +190,7 @@ fun SegmentBar(
         segments.forEach { seg ->
             val x = seg.index * (slot + gap)
             drawRect(
-                color = TrackColor,
+                color = trackColor,
                 topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
                 size = androidx.compose.ui.geometry.Size(slot, size.height)
             )
@@ -196,7 +200,7 @@ fun SegmentBar(
             if (ratio > 0f) {
                 drawRect(
                     // 没下完的段淡一些，一眼能分出「完成的」和「正在下的」
-                    color = Accent.copy(alpha = 0.35f + 0.65f * ratio),
+                    color = accentColor.copy(alpha = 0.35f + 0.65f * ratio),
                     topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
                     size = androidx.compose.ui.geometry.Size(slot * ratio, size.height)
                 )
@@ -211,7 +215,7 @@ fun SelectChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Accent else Color(0xFFF1F3F6))
+            .background(if (selected) Accent else TrackColor)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {

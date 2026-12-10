@@ -76,7 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 行分隔线。和下载页同一个色值，两页的列表看起来才是一套。 */
-private val PluginRowDivider = Color(0xFFE1E5EC)
+private val PluginRowDivider: androidx.compose.ui.graphics.Color
+    @androidx.compose.runtime.Composable get() = DividerColor
 
 /**
  * 插件管理页：列表 + 添加。
@@ -397,7 +398,7 @@ private fun PluginRow(
                     checkedThumbColor = CardBg,
                     checkedTrackColor = Accent,
                     uncheckedThumbColor = CardBg,
-                    uncheckedTrackColor = Color(0xFFD5DAE2),
+                    uncheckedTrackColor = TrackColor,
                     uncheckedBorderColor = Color(0x00000000)
                 )
             )
@@ -694,14 +695,14 @@ private fun AddPluginSheet(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFFFF8E8))
-                    .border(1.dp, Color(0xFFF3E3BC), RoundedCornerShape(12.dp))
+                    .background(WarnBg)
+                    .border(1.dp, WarnBorder, RoundedCornerShape(12.dp))
                     .padding(12.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Warning,
                     contentDescription = null,
-                    tint = Color(0xFFB7791F),
+                    tint = Warn,
                     modifier = Modifier.size(13.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -710,7 +711,7 @@ private fun AddPluginSheet(
                         "来源不明的插件可能把你的链接泄露给第三方，或解析到非预期的地址。" +
                         "我们只校验格式，不审查内容。",
                     fontSize = 11.sp,
-                    color = Color(0xFF8A6630),
+                    color = WarnText,
                     lineHeight = 16.sp
                 )
             }
@@ -750,8 +751,8 @@ private fun AddPluginSheet(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Accent,
                     contentColor = Color.White,
-                    disabledContainerColor = Color(0xFFE6E9EF),
-                    disabledContentColor = Color(0xFFA4ABB8)
+                    disabledContainerColor = TrackColor,
+                    disabledContentColor = TextSub
                 )
             ) {
                 if (loading) {

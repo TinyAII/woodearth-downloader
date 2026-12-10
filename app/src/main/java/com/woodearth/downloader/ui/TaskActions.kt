@@ -259,7 +259,7 @@ private fun SheetAction(
                 .size(30.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(
-                    if (danger) Danger.copy(alpha = 0.08f) else Color(0xFFF0F2F6)
+                    if (danger) Danger.copy(alpha = 0.08f) else TrackColor
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -328,7 +328,7 @@ private fun DialogButton(text: String, color: Color, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFF4F5F8))
+            .background(TrackColor)
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp),
         contentAlignment = Alignment.Center
@@ -367,8 +367,8 @@ private fun TextInputDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                 shape = RoundedCornerShape(12.dp),
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFFF4F5F8),
-                    unfocusedContainerColor = Color(0xFFF4F5F8),
+                    focusedContainerColor = TrackColor,
+                    unfocusedContainerColor = TrackColor,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                     cursorColor = Accent

@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import android.graphics.Color as AndroidColor
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -25,6 +27,11 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
@@ -48,6 +55,7 @@ import com.woodearth.downloader.ui.Accent
 import com.woodearth.downloader.ui.Bg
 import com.woodearth.downloader.ui.BrowserScreen
 import com.woodearth.downloader.ui.CardBg
+import com.woodearth.downloader.ui.LocalDarkTheme
 import com.woodearth.downloader.ui.DownloadsScreen
 import com.woodearth.downloader.ui.PluginDrawer
 import com.woodearth.downloader.ui.PluginWorkspaceScreen
@@ -107,13 +115,37 @@ class MainActivity : ComponentActivity() {
         TaskManager.init(this)
         intake(intent)
         askNotificationPermissionOnce()
+        // 先把存下来的主题读进 ThemeState，首帧就是对的，不会先亮一下再变暗
+        runCatching {
+            val saved = com.woodearth.downloader.core.loadUiPrefs(this)
+            ThemeState.mode.value = saved.themeMode
+        }
+
         setContent {
-            MaterialTheme(colorScheme = AppColorScheme) {
-                AppRoot(
-                    initialTab = intent?.getIntExtra("tab", -1)
-                        ?.takeIf { it >= 0 }
-                        ?: com.woodearth.downloader.core.loadUiPrefs(this).startTab
+            val dark = when (ThemeState.mode.value) {
+                1 -> false
+                2 -> true
+                else -> isSystemInDarkTheme()
+            }
+            // 系统栏图标要跟着底色翻：深色底下用亮图标，否则黑字压黑底看不见
+            SideEffect {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT
+                    ) { dark },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT
+                    ) { dark },
                 )
+            }
+            CompositionLocalProvider(LocalDarkTheme provides dark) {
+                MaterialTheme(colorScheme = appColorScheme(dark)) {
+                    AppRoot(
+                        initialTab = intent?.getIntExtra("tab", -1)
+                            ?.takeIf { it >= 0 }
+                            ?: com.woodearth.downloader.core.loadUiPrefs(this).startTab
+                    )
+                }
             }
         }
     }
@@ -157,22 +189,56 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * 主题状态。
+ *
+ * 放在文件级是为了让设置页改了主题能立刻反映到整个界面——
+ * 设置页自己读 SharedPreferences，外层 MaterialTheme 读这里，
+ * 中间没有别的通路，改一个 mutableState 就够了。
+ */
+object ThemeState {
+    /** 0 跟随系统，1 浅色，2 深色。和 UiPrefs.themeMode 同义。 */
+    val mode = mutableStateOf(0)
+}
+
 private data class Tab(val icon: ImageVector, val label: String)
 
-/** Material3 默认配色是紫色，会让滑杆、按钮这些没显式指定颜色的控件跑偏。全局统一成品牌蓝。 */
-private val AppColorScheme = lightColorScheme(
-    primary = Accent,
-    onPrimary = Color.White,
-    primaryContainer = Accent.copy(alpha = 0.1f),
-    onPrimaryContainer = Accent,
-    secondary = Accent,
-    background = Bg,
-    onBackground = TextMain,
-    surface = CardBg,
-    onSurface = TextMain,
-    surfaceVariant = CardBg,
-    onSurfaceVariant = TextSub,
-)
+/**
+ * Material3 默认配色是紫色，会让滑杆、按钮这些没显式指定颜色的控件跑偏。全局统一成品牌蓝。
+ *
+ * 必须写成 @Composable 函数而不是顶层 val：Palette 里的颜色现在是按主题取的 getter，
+ * 在非组合上下文里读不到。
+ */
+@androidx.compose.runtime.Composable
+private fun appColorScheme(dark: Boolean) = if (dark) {
+    darkColorScheme(
+        primary = Accent,
+        onPrimary = Color.White,
+        primaryContainer = Accent.copy(alpha = 0.16f),
+        onPrimaryContainer = Accent,
+        secondary = Accent,
+        background = Bg,
+        onBackground = TextMain,
+        surface = CardBg,
+        onSurface = TextMain,
+        surfaceVariant = CardBg,
+        onSurfaceVariant = TextSub,
+    )
+} else {
+    lightColorScheme(
+        primary = Accent,
+        onPrimary = Color.White,
+        primaryContainer = Accent.copy(alpha = 0.1f),
+        onPrimaryContainer = Accent,
+        secondary = Accent,
+        background = Bg,
+        onBackground = TextMain,
+        surface = CardBg,
+        onSurface = TextMain,
+        surfaceVariant = CardBg,
+        onSurfaceVariant = TextSub,
+    )
+}
 
 /**
  * 浏览器 WebView 的存放处。
