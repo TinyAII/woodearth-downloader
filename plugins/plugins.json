@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-09",
+  "updated": "2026-12-10",
   "plugins": [
     {
       "id": "quark-web",
@@ -75,11 +75,11 @@
     {
       "id": "shortvideo",
       "name": "短视频解析",
-      "version": 7,
+      "version": 10,
       "author": "WoodEarth",
-      "desc": "粘贴整段分享文案自动提取链接，解析出标题、封面和直链，一键推送下载。需自备 tinyaii API Key。",
-      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v7.wdplugin",
-      "sha256": "3c77c53d4cc481ea921d19e75b73337366ad821a45e82504a59cc581b8a96c37",
+      "desc": "粘贴分享文案自动提取链接。支持多清晰度选择、显示文件大小，解析后一键下载。需自备 tinyaii API Key。",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v10.wdplugin",
+      "sha256": "76d98621956591b8e52191a3a5d94c77fb9fbb6f6605d1d1b947b7d05ebe902b",
       "minApp": "0.2.9",
       "tags": [
         "视频"
