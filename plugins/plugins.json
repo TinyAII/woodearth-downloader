@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-10",
+  "updated": "2026-12-11",
   "plugins": [
     {
       "id": "quark-web",
@@ -83,6 +83,34 @@
       "minApp": "0.2.9",
       "tags": [
         "视频"
+      ],
+      "downloads": 0
+    },
+    {
+      "id": "github-dl",
+      "name": "GitHub 下载",
+      "version": 11,
+      "author": "WoodEarth",
+      "desc": "浏览 GitHub Releases 并下载。修复版本点不动的问题，4 条线路并发测速。",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/github-dl-v11.wdplugin",
+      "sha256": "72e85e6569bd1c3975c96638702cda78da0133a54bb42c37a45387207d001461",
+      "minApp": "0.2.9",
+      "tags": [
+        "工具"
+      ],
+      "downloads": 0
+    },
+    {
+      "id": "pan115",
+      "name": "115 网盘",
+      "version": 1,
+      "author": "WoodEarth",
+      "desc": "115 分享解析：登录后可列目录、进文件夹、批量取直链下载。加密在插件内完成。",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/pan115-v1.wdplugin",
+      "sha256": "3e447fc27c923c6a355e7a79f2ab570a4f13c32d0c465c93794537f7f96b2d5a",
+      "minApp": "0.2.9",
+      "tags": [
+        "网盘"
       ],
       "downloads": 0
     }
