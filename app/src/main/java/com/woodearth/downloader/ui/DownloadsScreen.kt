@@ -1,6 +1,7 @@
 package com.woodearth.downloader.ui
 
 import android.os.StatFs
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -55,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +118,22 @@ fun DownloadsScreen() {
     var confirmDelete by remember { mutableStateOf<DownloadTask?>(null) }
     // 剩余空间随下载推进一直在变，隔几秒重算一次就够
     var freeBytes by remember { mutableStateOf(0L) }
+
+    // 多选。长按任务或点顶部「多选」进入；退出时清空选择。
+    var multi by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 批量删除要确认，且区分「只删记录」和「连文件一起删」
+    var confirmBatch by remember { mutableStateOf(false) }
+
+    fun toggleSelected(id: String) {
+        selected = if (id in selected) selected - id else selected + id
+    }
+
+    // 多选时按返回先退出多选，不直接退出页面
+    BackHandler(enabled = multi) {
+        multi = false
+        selected = emptySet()
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -213,15 +232,60 @@ fun DownloadsScreen() {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            // 页面标题：和参考一样用大号字压住左上角
-            Text(
-                text = "下载",
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextMain,
-                letterSpacing = (-1).sp,
-                modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 14.dp)
-            )
+            // 页面标题：和参考一样用大号字压住左上角。
+            // 多选时标题换成「已选 N 项」，右边给全选/取消。
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (multi) "已选 ${selected.size} 项" else "下载",
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextMain,
+                    letterSpacing = (-1).sp
+                )
+                Spacer(Modifier.weight(1f))
+                if (multi) {
+                    val allIds = shown.map { it.id }.toSet()
+                    Text(
+                        text = if (selected.size == allIds.size && allIds.isNotEmpty()) "取消全选" else "全选",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                selected = if (selected.size == allIds.size) emptySet() else allIds
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "完成",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSub,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { multi = false; selected = emptySet() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                } else if (shown.isNotEmpty()) {
+                    Text(
+                        text = "多选",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { multi = true; selected = emptySet() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             StatusPanel(
                 speed = totalSpeed,
@@ -307,29 +371,33 @@ fun DownloadsScreen() {
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp)
                 ) {
                     itemsIndexed(shown, key = { _, t -> t.id }) { index, task ->
-                        SwipeRevealRow(
-                            open = openedRow == task.id,
-                            onOpenChange = { open ->
-                                openedRow = if (open) task.id else null
-                            },
-                            onDelete = {
-                                openedRow = null
-                                // 一律确认：已完成的文件也是用户辛苦下的，不能划一下就没了
-                                confirmDelete = task
-                            },
-                        ) {
+                        val checked = task.id in selected
+                        val row: @Composable () -> Unit = {
                             TaskRow(
                                 task = task,
                                 isLast = index == shown.lastIndex,
-                                onLongClick = { menuTask = task.id },
+                                selecting = multi,
+                                checked = checked,
                                 onClick = {
-                                    if (openedRow == task.id) {
+                                    when {
+                                        // 多选时点行 = 切换选中
+                                        multi -> toggleSelected(task.id)
                                         // 点正在划开的这一行 = 收回，不进详情
-                                        openedRow = null
+                                        openedRow == task.id -> openedRow = null
+                                        else -> {
+                                            openedRow = null
+                                            TaskDetailState.openId = task.id
+                                        }
+                                    }
+                                },
+                                onLongClick = {
+                                    if (multi) {
+                                        toggleSelected(task.id)
                                     } else {
-                                        // 点别的行：先把划开的那行收起，再进详情
+                                        // 长按直接进多选并选中这一行
+                                        multi = true
+                                        selected = setOf(task.id)
                                         openedRow = null
-                                        TaskDetailState.openId = task.id
                                     }
                                 },
                                 onToggle = {
@@ -338,8 +406,26 @@ fun DownloadsScreen() {
                                     } else {
                                         TaskManager.resume(task.id)
                                     }
-                                }
+                                },
+                                onToggleCheck = { toggleSelected(task.id) },
+                                onMore = { menuTask = task.id },
                             )
+                        }
+                        // 多选时不套左滑：行本身要用来切换选中，滑动会和点击打架
+                        if (multi) {
+                            Box(Modifier.fillMaxWidth()) { row() }
+                        } else {
+                            SwipeRevealRow(
+                                open = openedRow == task.id,
+                                onOpenChange = { open ->
+                                    openedRow = if (open) task.id else null
+                                },
+                                onDelete = {
+                                    openedRow = null
+                                    // 一律确认：已完成的文件也是用户辛苦下的，不能划一下就没了
+                                    confirmDelete = task
+                                },
+                            ) { row() }
                         }
                     }
                 }
@@ -352,24 +438,77 @@ fun DownloadsScreen() {
             }
         }
 
-        FloatingActionButton(
-            onClick = { showNew = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 20.dp),
-            shape = RoundedCornerShape(18.dp),
-            containerColor = Accent,
-            contentColor = Color.White,
-            elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = 6.dp,
-                pressedElevation = 2.dp
-            )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "新建下载",
-                modifier = Modifier.size(26.dp)
-            )
+        // 多选时底部换成批量操作栏，FAB 让位（此时不该新建任务）
+        if (multi) {
+            val picked = tasks.filter { it.id in selected }
+            val canPause = picked.any {
+                it.status == TaskStatus.Running || it.status == TaskStatus.Queued
+            }
+            val canResume = picked.any {
+                it.status == TaskStatus.Paused || it.status == TaskStatus.Failed
+            }
+            val hasSelection = picked.isNotEmpty()
+
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CardBg)
+                    .border(1.dp, DividerColor, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BatchAction(
+                    label = "暂停",
+                    icon = Icons.Rounded.Pause,
+                    enabled = canPause,
+                    onClick = {
+                        picked.forEach { if (it.status != TaskStatus.Paused) TaskManager.pause(it.id) }
+                        multi = false
+                        selected = emptySet()
+                    }
+                )
+                BatchAction(
+                    label = "继续",
+                    icon = Icons.Rounded.PlayArrow,
+                    enabled = canResume,
+                    onClick = {
+                        picked.forEach { TaskManager.resume(it.id) }
+                        multi = false
+                        selected = emptySet()
+                    }
+                )
+                BatchAction(
+                    label = "删除",
+                    icon = Icons.Rounded.DeleteOutline,
+                    enabled = hasSelection,
+                    danger = true,
+                    onClick = { confirmBatch = true }
+                )
+            }
+        } else {
+            FloatingActionButton(
+                onClick = { showNew = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 20.dp),
+                shape = RoundedCornerShape(18.dp),
+                containerColor = Accent,
+                contentColor = Color.White,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 6.dp,
+                    pressedElevation = 2.dp
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "新建下载",
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
 
         if (confirmClear) {
@@ -423,6 +562,56 @@ fun DownloadsScreen() {
                     confirmDelete = null
                     openedRow = null
                     TaskManager.removeWithFile(task.id)
+                }
+            )
+        }
+
+        if (confirmBatch) {
+            val count = selected.size
+            AlertDialog(
+                onDismissRequest = { confirmBatch = false },
+                containerColor = CardBg,
+                title = {
+                    Text(
+                        text = "删除 $count 项任务",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextMain
+                    )
+                },
+                text = {
+                    Text(
+                        text = "正在下载的会先停下来。" +
+                            "「只删记录」保留磁盘上的文件，「连文件删除」会一起清掉。",
+                        fontSize = 13.sp,
+                        color = TextSub,
+                        lineHeight = 19.sp
+                    )
+                },
+                confirmButton = {
+                    Row {
+                        TextButton(onClick = {
+                            selected.forEach { TaskManager.removeWithFile(it) }
+                            confirmBatch = false
+                            multi = false
+                            selected = emptySet()
+                        }) {
+                            Text("连文件删除", fontSize = 13.sp, color = Danger)
+                        }
+                        TextButton(onClick = {
+                            selected.forEach { TaskManager.remove(it) }
+                            confirmBatch = false
+                            multi = false
+                            selected = emptySet()
+                        }) {
+                            Text("只删记录", fontSize = 13.sp, color = Danger)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmBatch = false }) {
+                        Text("取消", fontSize = 13.sp, color = TextSub)
+                    }
                 }
             )
         }
@@ -596,9 +785,13 @@ private fun FilterTabs(
 private fun TaskRow(
     task: DownloadTask,
     isLast: Boolean,
+    selecting: Boolean,
+    checked: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggle: () -> Unit,
+    onToggleCheck: () -> Unit,
+    onMore: () -> Unit,
 ) {
     val running = task.status == TaskStatus.Running
     // 不套卡片：任务行直接落在页面底色上，靠上下两条细线隔开
@@ -620,6 +813,34 @@ private fun TaskRow(
                 .padding(top = 13.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 多选模式下左侧换成勾选圈：不铺整块高亮，只动这一个圆圈
+            if (selecting) {
+                Box(
+                    Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(if (checked) Accent else TrackColor)
+                        .border(
+                            width = if (checked) 0.dp else 1.dp,
+                            // 边框不能用 DividerColor：深色下它和背景几乎同色，
+                            // 未选中的圈会整片看不见。用次文字的半透明，两边都有轮廓。
+                            color = TextSub.copy(alpha = 0.32f),
+                            shape = CircleShape
+                        )
+                        .clickable(onClick = onToggleCheck),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (checked) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选中",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+            }
             FileTile(task.fileName)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -641,7 +862,28 @@ private fun TaskRow(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            RowActionButton(task = task, onToggle = onToggle)
+            // 多选时行尾整块都不放按钮：点行本身就是切换选中。
+            // 尤其是 rowActionButton 对进行中的任务是「暂停」，留着会被误触。
+            if (!selecting) {
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onMore),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "更多操作",
+                        tint = TextSub,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                RowActionButton(task = task, onToggle = onToggle)
+            } else {
+                Spacer(Modifier.width(40.dp))
+            }
         }
 
         SegmentBar(
@@ -658,6 +900,40 @@ private fun TaskRow(
                     .background(RowDivider)
             )
         }
+    }
+}
+
+/**
+ * 多选时底部操作栏里的一个动作。不可用时压暗，但仍占位，避免按钮位置跳动。
+ */
+@Composable
+private fun BatchAction(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = when {
+        !enabled -> TextSub.copy(alpha = 0.38f)
+        danger -> Danger
+        else -> TextMain
+    }
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(text = label, fontSize = 12.sp, color = tint)
     }
 }
 
