@@ -72,6 +72,11 @@ data class DownloadTask(
     /** 建任务时用户指定的那些参数，续传/重试要照用，所以跟着任务走。 */
     val options: TaskOptions = TaskOptions(),
     /**
+     * 用户已经确认「就用移动数据下这个」。网络变化时不跟着暂停，
+     * 否则刚点了确认、切一下网络又被停掉，确认就白点了。
+     */
+    val meteredAllowed: Boolean = false,
+    /**
      * 真正在传输的累计毫秒数。暂停、等待、App 被杀掉的时间都不算——
      * 用 (now - createdAt) 当用时会把「暂停了 20 分钟」也算进去，平均速度会低得离谱。
      */
@@ -133,8 +138,8 @@ data class EngineConfig(
     val onConflict: Int = 0,
     /** 同时跑几个任务。每个任务还会各开 connections 条连接，别把它当小事。 */
     val maxConcurrentTasks: Int = 2,
-    /** 只在 Wi-Fi 下下载。切到流量就暂停，回到 Wi-Fi 自动继续。 */
-    val wifiOnly: Boolean = false,
+    /** 只用 Wi-Fi 下载。默认开：开始前挡一次，中途切到流量也会暂停。 */
+    val wifiOnly: Boolean = true,
 ) {
     companion object {
         /** 常用档位。0 和 1 这种极端值不给预设，但自定义里仍然可以填。 */

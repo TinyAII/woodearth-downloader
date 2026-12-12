@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 长按图标的快捷菜单 -->
+    <string name="sc_new_task">新增下载</string>
+    <string name="sc_new_task_long">新增下载</string>
+    <string name="sc_plugin_store">插件商店</string>
+    <string name="sc_plugin_store_long">插件商店</string>
+    <string name="sc_pause_all">暂停全部</string>
+    <string name="sc_pause_all_long">暂停全部</string>
+
+    <!-- 快捷设置磁贴 -->
+    <string name="tile_pause">暂停全部</string>
+    <string name="tile_resume">继续全部</string>
+</resources>

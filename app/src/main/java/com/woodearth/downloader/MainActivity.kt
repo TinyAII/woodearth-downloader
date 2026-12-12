@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -86,6 +87,8 @@ object LaunchIntake {
     val pluginRepo = MutableStateFlow<String?>(null)
     /** 外部要求打开某个插件的详情页（插件 id）。 */
     val pluginDetail = MutableStateFlow<String?>(null)
+    /** 外部要求直接弹出「新建任务」面板（长按图标的快捷菜单）。 */
+    val newTask = MutableStateFlow(false)
     /** 外部要求浏览器直接打开某网址（深链 / 测试）。 */
     val browseUrl = MutableStateFlow<String?>(null)
     /** 测试用：以电脑版打开。 */
@@ -157,13 +160,43 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun intake(i: Intent?) {
-        val url = i?.getStringExtra("url") ?: i?.dataString
+        // 图片/视频/音频分享进来：不是下载，直接存到下载目录就完事
+        if (i?.action == Intent.ACTION_SEND) {
+            val stream: android.net.Uri? =
+                if (Build.VERSION.SDK_INT >= 33) {
+                    i.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    i.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            android.util.Log.i("Intake", "SEND type=${i.type} stream=$stream")
+            if (stream != null) {
+                saveSharedFile(stream, i.type)
+                return
+            }
+            // 有的调用方（adb / 部分脚本）把 Uri 当纯字符串塞进来，这里兜一下。
+            // 真实分享（微信、相册）给的是正经 Uri，走上面那条。
+            val raw = i.getStringExtra(Intent.EXTRA_STREAM)
+            if (!raw.isNullOrBlank() &&
+                (raw.startsWith("content://") || raw.startsWith("file://"))
+            ) {
+                saveSharedFile(android.net.Uri.parse(raw), i.type)
+                return
+            }
+        }
+
+        // 从浏览器「分享」进来的不是一条干净的地址，是整段文案
+        // （"3.07 复制打开抖音… https://v.douyin.com/xxx"），所以要从里面抠链接出来。
+        val url = i?.getStringExtra("url")
+            ?: i?.dataString
+            ?: firstUrlIn(i?.getStringExtra(Intent.EXTRA_TEXT))
         android.util.Log.i("Intake", "action=${i?.action} data=${i?.data} url=$url")
         if (!url.isNullOrBlank()) LaunchIntake.url.value = url
         if (i?.getBooleanExtra("resumeAll", false) == true) LaunchIntake.resumeAll.value = true
         if (i?.getBooleanExtra("pauseAll", false) == true) LaunchIntake.pauseAll.value = true
         if (i?.getBooleanExtra("pluginSource", false) == true) LaunchIntake.pluginSource.value = true
         if (i?.getBooleanExtra("addPlugin", false) == true) LaunchIntake.addPlugin.value = true
+        if (i?.getBooleanExtra("newTask", false) == true) LaunchIntake.newTask.value = true
         i?.getStringExtra("browseUrl")?.takeIf { it.isNotBlank() }
             ?.let { LaunchIntake.browseUrl.value = it }
         if (i?.getBooleanExtra("browseDesktop", false) == true) LaunchIntake.desktop.value = true
@@ -173,6 +206,66 @@ class MainActivity : ComponentActivity() {
         i?.getStringExtra("pluginId")?.takeIf { it.isNotBlank() }?.let {
             LaunchIntake.pluginDetail.value = it
         }
+    }
+
+    /**
+     * 把别的 App 分享过来的文件存进下载目录。
+     *
+     * 这不是下载，所以不走引擎：读 content:// 的流，落到私有目录，再按普通下载完成的方式
+     * 发布到公共 Download/宇宙下载器。文件大时耗时，放后台线程。
+     */
+    private fun saveSharedFile(uri: android.net.Uri, mime: String?) {
+        val dir = com.woodearth.downloader.core.TaskManager.downloadDir
+        if (dir.path.isBlank()) {
+            Toast.makeText(this, "下载目录还没准备好，稍后再试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(this, "正在保存…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val name = displayNameOf(uri)
+                ?: ("shared_" + System.currentTimeMillis() + extOfMime(mime))
+            val tmp = java.io.File(dir, name)
+            val result = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { out -> input.copyTo(out) }
+                } ?: throw java.io.IOException("读不到分享的文件")
+                com.woodearth.downloader.core.Downloads.publish(
+                    this, tmp, com.woodearth.downloader.core.Downloads.CONFLICT_RENAME
+                )
+            }
+            runOnUiThread {
+                if (result.isSuccess && result.getOrNull() != null) {
+                    Toast.makeText(this, "已保存：$name", Toast.LENGTH_SHORT).show()
+                } else {
+                    android.util.Log.e("Intake", "save failed: $name", result.exceptionOrNull())
+                    Toast.makeText(this, "保存失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    /** 分享过来的文件在对方 App 里的显示名。拿不到就由调用方兜底起名。 */
+    private fun displayNameOf(uri: android.net.Uri): String? = runCatching {
+        contentResolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** 没有显示名时，按 MIME 给个后缀，免得存下来的文件打不开。 */
+    private fun extOfMime(mime: String?): String = when {
+        mime == null -> ""
+        mime.startsWith("image/") -> "." + mime.removePrefix("image/").substringAfterLast('/')
+        mime.startsWith("video/") -> "." + mime.removePrefix("video/").substringAfterLast('/')
+        mime.startsWith("audio/") -> "." + mime.removePrefix("audio/").substringAfterLast('/')
+        else -> ""
+    }
+
+    /**
+     * 从分享文案里挑第一个 http(s) 链接。没有就返回 null，让上层按「没带地址」处理。
+     */
+    private fun firstUrlIn(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        return Regex("""https?://[^\s"'<>]+""").find(text)?.value
     }
 
     /**
@@ -305,6 +398,18 @@ private fun AppRoot(initialTab: Int = 0) {
     // 启动查一次更新。接口规范要求静默处理，失败不弹窗。
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { UpdateCenter.check(ctx) }
+
+    // 外部分享/深链带了地址：切到下载页。
+    // 不切的话，App 会停在用户上次开着的页面（插件页/设置页），
+    // 地址虽然进了队列，但界面上什么变化都看不到 —— 比不接分享还让人困惑。
+    LaunchedEffect(Unit) {
+        LaunchIntake.url.collect { url ->
+            if (!url.isNullOrBlank()) tab = 2
+        }
+    }
+    LaunchedEffect(Unit) {
+        LaunchIntake.newTask.collect { want -> if (want) tab = 2 }
+    }
 
     // 抽屉只在插件页有意义；切到别的页签时收起，避免从「管理插件」回来时它还盖着
     LaunchedEffect(tab) {

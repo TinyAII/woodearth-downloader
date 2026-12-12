@@ -57,6 +57,7 @@ class TaskStore(private val file: File) {
             .put("activeMs", t.activeMillis)
             .put("uri", t.publicUri ?: "")
             .put("headers", JSONObject(t.requestHeaders as Map<*, *>))
+            .put("metered", t.meteredAllowed)
             .put("segments", segs)
             .put("opt", writeOptions(t.options))
     }
@@ -116,6 +117,7 @@ class TaskStore(private val file: File) {
             supportsRange = o.optBoolean("range", true),
             createdAt = o.optLong("created"),
             publicUri = o.optString("uri").takeIf { it.isNotBlank() },
+            meteredAllowed = o.optBoolean("metered", false),
             requestHeaders = o.optJSONObject("headers")?.let { h ->
                 h.keys().asSequence().associateWith { k -> h.optString(k) }
             } ?: emptyMap(),

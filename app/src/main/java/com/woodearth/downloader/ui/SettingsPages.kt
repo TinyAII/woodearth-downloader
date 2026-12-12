@@ -294,7 +294,8 @@ internal fun NetworkSettingsPage(onBack: () -> Unit) {
         SettingsRule()
         SettingsSwitchRow(
             "仅 Wi-Fi 下载",
-            "切到流量时自动暂停，回到 Wi-Fi 自动继续。手动暂停的任务不会被带起来。",
+            "开着的时候，用流量点下载会先弹一次确认，确认的那条允许走流量；" +
+            "下载中途切到流量也会暂停，回到 Wi-Fi 自动继续。",
             cfg.wifiOnly
         ) { on ->
             cfg = cfg.copy(wifiOnly = on)

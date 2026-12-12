@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.woodearth.downloader.core.TaskManager
+import com.woodearth.downloader.core.MeteredNotAllowedException
 import com.woodearth.downloader.core.TaskOptions
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginEngine
@@ -110,6 +111,8 @@ fun PluginPageScreen(
                 Toast.makeText(context, "已推送 ${list.size} 个到下载列表", Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: MeteredNotAllowedException) {
+                error = "开着「仅 Wi-Fi 下载」，现在不是 Wi-Fi。连上 Wi-Fi 或去设置里关掉它再推。"
             } catch (e: Exception) {
                 error = "推送失败：${e.message ?: "未知错误"}"
             } finally {

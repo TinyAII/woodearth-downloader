@@ -18,6 +18,7 @@ object Settings {
     private const val KEY_CONFLICT = "onConflict"
     private const val KEY_MAX_TASKS = "maxConcurrentTasks"
     private const val KEY_WIFI_ONLY = "wifiOnly"
+    private const val KEY_MIGRATED_WIFI_ONLY = "migratedWifiOnly"
     private const val KEY_AUTO_CAP = "autoMaxConnections"
 
     /** 一次性迁移的标记：老版本把「连接数」默认成 32，那批用户要被迁到自动模式。 */
@@ -36,6 +37,17 @@ object Settings {
         // 同一台手机单连接 10.5 MB/s，开 32 条后掉到 0.09 MB/s。
         // 把「仍然是 32 且从没主动改过」的用户迁到自动模式。
         // 只迁一次；之后用户自己在设置里改成 32，就按他选的来。
+        // 「仅 Wi-Fi」从这一版起默认开。老版本默认关，而只要进过一次设置页，
+        // Settings.save 就会把 false 原样写回去，升级后也就拿不到新默认。
+        // 这里迁一次：没主动开过的，一律置为开。
+        // 代价是「以前特意关过」的人也会被打开一次，去设置里关一下即可。
+        if (!p.getBoolean(KEY_MIGRATED_WIFI_ONLY, false)) {
+            p.edit()
+                .putBoolean(KEY_WIFI_ONLY, true)
+                .putBoolean(KEY_MIGRATED_WIFI_ONLY, true)
+                .apply()
+        }
+
         if (!p.getBoolean(KEY_MIGRATED_AUTO, false)) {
             val saved = p.getInt(KEY_CONNECTIONS, -1)
             if (saved == LEGACY_HARDCODED_CONNECTIONS) {

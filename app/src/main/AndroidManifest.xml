@@ -30,7 +30,55 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!--
+                让浏览器/其他 App 的「分享」列表里能看到这个 App。
+                只要这一块声明，不需要任何 uses-permission；跟迅雷、MT 管理器一个做法。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!--
+                收图片/视频文件：微信、相册、文件管理器分享过来的，直接存进下载目录。
+                和上面那条 text/plain 是两回事，所以要分开声明。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+            <!--
+                浏览器点 http(s) 链接时，出现在「用哪个打开」的候选里。
+                同样是纯声明，不需要权限。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+
+            <!-- 长按桌面图标弹出的快捷菜单 -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- 快捷设置磁贴：下拉通知栏一键暂停/继续全部 -->
+        <service
+            android:name=".PauseAllTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_download"
+            android:label="@string/sc_pause_all"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".DownloadService"

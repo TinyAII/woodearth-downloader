@@ -248,10 +248,13 @@ class DownloadEngine(
             val gate = if (auto) Semaphore(cap, cap - startAt) else Semaphore(startAt)
             val proxy = proxyOf(initial.options)
             val result = coroutineScope {
-                if (auto) {
+                // 自动加连接：下载期间一直在测「再加一条还有没有用」。
+                val adjust = if (auto) {
                     launch { adjustConnections(gate, startAt, cap, progress) }
+                } else {
+                    null
                 }
-                initial.segments
+                val segResults = initial.segments
                     .filterNot { it.done }
                     .map { seg ->
                         async {
@@ -263,6 +266,12 @@ class DownloadEngine(
                         }
                     }
                     .awaitAll()
+                // 分段全下完就立刻收掉探测协程。
+                // coroutineScope 会等所有子协程，不取消的话它还要把
+                // 2.5 秒一轮的窗口睡完（小文件要连睡两三轮），
+                // 表现就是「几 KB 的图都要在 99% 卡好几秒，然后突然完成」。
+                adjust?.cancel()
+                segResults
             }
 
             val failure = result.firstOrNull { it.isFailure }?.exceptionOrNull()
@@ -299,6 +308,12 @@ class DownloadEngine(
                 }
                 else -> finished.copy(status = TaskStatus.Paused)
             }
+            android.util.Log.i(
+                "DlSeg",
+                "settle id=${initial.id.take(8)} status=${outcome.status} " +
+                    "onDisk=${runCatching { target.length() }.getOrDefault(-1L)}/${initial.totalBytes} " +
+                    "segments=${outcome.segments.count { it.done }}/${outcome.segments.size}"
+            )
             outcome.also {
                 current.set(it)
                 onUpdate(it)
@@ -413,6 +428,12 @@ class DownloadEngine(
             } catch (e: Exception) {
                 attempt++
                 if (cancel.get()) return
+                // 卡顿现场要靠这行日志说话：偏移跟终点差多少、第几次重试、为什么断
+                android.util.Log.w(
+                    "DlSeg",
+                    "retry id=${task.id.take(8)} seg=${seg.index} " +
+                        "offset=$offset/end=${seg.end} attempt=$attempt err=${e.message}"
+                )
                 // 4xx 再试多少次都一样（除了 408/429），直接放弃，省得白等
                 if (!isRetryable(e) || attempt >= config.retryCount) throw e
                 delay(1000L * attempt)

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    长按桌面图标的快捷菜单（Android 7.1+）。
+    三个入口都复用 MainActivity 现有的 intake()，靠 extra 区分。
+    图标各自独立：状态栏那个纯白图标放进快捷菜单里看不出形状，所以另画了三个。
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_add"
+        android:shortcutId="new_task"
+        android:shortcutLongLabel="@string/sc_new_task_long"
+        android:shortcutShortLabel="@string/sc_new_task">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.woodearth.downloader.MainActivity"
+            android:targetPackage="com.woodearth.downloader">
+            <extra
+                android:name="newTask"
+                android:value="true" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_store"
+        android:shortcutId="plugin_store"
+        android:shortcutLongLabel="@string/sc_plugin_store_long"
+        android:shortcutShortLabel="@string/sc_plugin_store">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.woodearth.downloader.MainActivity"
+            android:targetPackage="com.woodearth.downloader">
+            <extra
+                android:name="pluginSource"
+                android:value="true" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_pause"
+        android:shortcutId="pause_all"
+        android:shortcutLongLabel="@string/sc_pause_all_long"
+        android:shortcutShortLabel="@string/sc_pause_all">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.woodearth.downloader.MainActivity"
+            android:targetPackage="com.woodearth.downloader">
+            <extra
+                android:name="pauseAll"
+                android:value="true" />
+        </intent>
+    </shortcut>
+
+</shortcuts>

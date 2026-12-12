@@ -100,10 +100,19 @@ object TaskManager {
         options: TaskOptions = TaskOptions(),
         /** 地址已经是插件解析过的直链时传 false，省掉一次重复解析。 */
         usePlugin: Boolean = true,
+        /** 用户已经在确认框里点了「继续下载」，这一条允许走移动数据。 */
+        allowMetered: Boolean = false,
     ) {
         val e = engine ?: error("未初始化")
         // 建任务前取一次最新设置：用户刚改完参数就能立刻生效
         appContext?.let { e.config = Settings.load(it) }
+
+        // 这一步必须放在 probe 之前：probe 会真的发请求，
+        // 用户在流量下还没确认，一个字节都不该走。
+        val ctx = appContext
+        if (!allowMetered && ctx != null && e.config.wifiOnly && !NetworkGuard.isWifi(ctx)) {
+            throw MeteredNotAllowedException()
+        }
 
         // 「跟随全局」在创建时解析成具体策略，任务从此自带代理配置——
         // 之后改全局代理不会影响已经在排队的任务。
@@ -120,7 +129,7 @@ object TaskManager {
         }
 
         val probe = e.probe(target, merged)
-        val task = e.plan(probe, merged, opts)
+        val task = e.plan(probe, merged, opts).copy(meteredAllowed = allowMetered)
         _tasks.update { it + task }
         persist()
         // 先把前台服务拉起来，再开始传输：否则切后台后进程可能被直接回收
@@ -180,16 +189,23 @@ object TaskManager {
     fun resumeAll() {
         _tasks.value
             .filter { it.status == TaskStatus.Paused || it.status == TaskStatus.Failed }
-            .forEach { resume(it.id) }
+            .forEach { resume(it.id, force = false) }
     }
 
-    fun resume(id: String) {
+    /**
+     * 开始/继续一个任务。
+     *
+     * [force] 默认为 true：这是用户亲手点的，直接突破并发上限。
+     * 自动恢复（全部继续、从流量回到 Wi-Fi）要传 false，走正常排队，
+     * 否则一次拉起一堆，等于把上限废掉。
+     */
+    fun resume(id: String, force: Boolean = true) {
         val task = _tasks.value.firstOrNull { it.id == id } ?: return
         networkPaused.remove(id)
         if (task.status == TaskStatus.Done) return
         if (jobs.containsKey(id)) return
         appContext?.let { com.woodearth.downloader.DownloadService.start(it) }
-        start(task)
+        start(task, force = force)
     }
 
     /**
@@ -330,11 +346,13 @@ object TaskManager {
 
     private fun maxConcurrent(): Int = engine?.config?.maxConcurrentTasks ?: 2
 
-    private fun start(task: DownloadTask) {
+    private fun start(task: DownloadTask, force: Boolean = false) {
         val e = engine ?: return
         // 同时跑几个要设上限：每个任务自己还开 connections 条连接，
-        // 5 个任务 × 32 连接 = 160 条，手机和服务器都受不了
-        if (jobs.size >= maxConcurrent()) {
+        // 5 个任务 × 32 连接 = 160 条，手机和服务器都受不了。
+        // 但用户亲手点了「开始」就是明确意图——这一条直接给名额，
+        // 哪怕暂时超过上限，也不该出现「点了没反应」。
+        if (!force && jobs.size >= maxConcurrent()) {
             android.util.Log.i("Queue", "queued ${task.id} jobs=${jobs.size} max=${maxConcurrent()}")
             _tasks.update { list ->
                 list.map {
@@ -418,16 +436,18 @@ object TaskManager {
         val wifiOnly = engine?.config?.wifiOnly ?: false
         if (!wifiOnly) return
         if (!onWifi) {
-            _tasks.value.filter { it.status == TaskStatus.Running }.forEach {
-                networkPaused.add(it.id)
-                pause(it.id)
-            }
+            _tasks.value
+                .filter { it.status == TaskStatus.Running && !it.meteredAllowed }
+                .forEach {
+                    networkPaused.add(it.id)
+                    pause(it.id)
+                }
         } else {
             val back = networkPaused.toList()
             networkPaused.clear()
             back.forEach { id ->
                 val t = _tasks.value.firstOrNull { it.id == id } ?: return@forEach
-                if (t.status == TaskStatus.Paused) resume(id)
+                if (t.status == TaskStatus.Paused) resume(id, force = false)
             }
         }
     }
@@ -499,3 +519,12 @@ object TaskManager {
         scope.launch(Dispatchers.IO) { s.save(snapshot) }
     }
 }
+
+
+/**
+ * 「仅 Wi-Fi」开着、当前是移动数据、用户还没确认时抛出。
+ * 界面接到就弹一次确认框；用户点「继续下载」后，带 allowMetered=true 再调一次 add。
+ *
+ * 这个异常必须在 probe 之前抛，否则探测那一步已经把流量用掉了。
+ */
+class MeteredNotAllowedException : Exception("需要确认是否使用移动数据")

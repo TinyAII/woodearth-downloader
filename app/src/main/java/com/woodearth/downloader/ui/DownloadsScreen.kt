@@ -2,7 +2,13 @@ package com.woodearth.downloader.ui
 
 import android.os.StatFs
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
@@ -32,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +77,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.woodearth.downloader.LaunchIntake
 import com.woodearth.downloader.core.DownloadTask
 import com.woodearth.downloader.core.TaskManager
+import com.woodearth.downloader.core.TaskOptions
+import com.woodearth.downloader.core.MeteredNotAllowedException
 import com.woodearth.downloader.core.TaskStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -119,6 +129,19 @@ fun DownloadsScreen() {
     // 剩余空间随下载推进一直在变，隔几秒重算一次就够
     var freeBytes by remember { mutableStateOf(0L) }
 
+    val scope = rememberCoroutineScope()
+
+    // 列表一往上滚，顶部那张大卡就收成一行：只留速度和活跃数。
+    // 用 offset 而不是 index 判断，短列表滚不动时它一直是 0，不会误收。
+    val listState = rememberLazyListState()
+    val statusCollapsed by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 32
+        }
+    }
+    // 流量下点了下载、等用户确认的那一条：(地址, 参数, 是否还要跑插件)
+    var pendingMetered by remember { mutableStateOf<Triple<String, TaskOptions, Boolean>?>(null) }
+
     // 多选。长按任务或点顶部「多选」进入；退出时清空选择。
     var multi by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -157,6 +180,9 @@ fun DownloadsScreen() {
                 TaskManager.add(url)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: MeteredNotAllowedException) {
+                // 流量下不直接开始，先把这一条挂起来等确认
+                pendingMetered = Triple(url, TaskOptions(), true)
             } catch (e: Exception) {
                 android.util.Log.e("Intake", "add failed", e)
                 error = e.message ?: "创建任务失败"
@@ -169,6 +195,15 @@ fun DownloadsScreen() {
             if (!want) return@collect
             LaunchIntake.resumeAll.value = false
             TaskManager.resumeAll()
+        }
+    }
+
+    // 长按图标选「新建任务」：直接弹出面板，不用再点一次加号
+    LaunchedEffect(Unit) {
+        LaunchIntake.newTask.collect { want ->
+            if (!want) return@collect
+            LaunchIntake.newTask.value = false
+            showNew = true
         }
     }
 
@@ -288,6 +323,7 @@ fun DownloadsScreen() {
             }
 
             StatusPanel(
+                collapsed = statusCollapsed,
                 speed = totalSpeed,
                 active = runningCount,
                 free = freeBytes,
@@ -366,6 +402,7 @@ fun DownloadsScreen() {
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     // 底部留出 FAB 的位置，否则最后一行会被盖住
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp)
@@ -566,6 +603,53 @@ fun DownloadsScreen() {
             )
         }
 
+        pendingMetered?.let { (mUrl, mOpts, mPlugin) ->
+            AlertDialog(
+                onDismissRequest = { pendingMetered = null },
+                containerColor = CardBg,
+                title = {
+                    Text(
+                        text = "当前不是 Wi-Fi",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextMain
+                    )
+                },
+                text = {
+                    Text(
+                        text = "设置里开了「仅 Wi-Fi 下载」。这条会走移动数据，确认继续？",
+                        fontSize = 13.sp,
+                        color = TextSub,
+                        lineHeight = 19.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingMetered = null
+                        scope.launch {
+                            try {
+                                TaskManager.add(
+                                    mUrl,
+                                    options = mOpts,
+                                    usePlugin = mPlugin,
+                                    allowMetered = true
+                                )
+                            } catch (e: Exception) {
+                                error = e.message ?: "创建任务失败"
+                            }
+                        }
+                    }) {
+                        Text("继续下载", fontSize = 13.sp, color = Danger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingMetered = null }) {
+                        Text("取消", fontSize = 13.sp, color = TextSub)
+                    }
+                }
+            )
+        }
+
         if (confirmBatch) {
             val count = selected.size
             AlertDialog(
@@ -625,18 +709,20 @@ fun DownloadsScreen() {
             },
             // 地址已经是解析后的直链，别再跑一遍插件
             onSubmit = { url, options ->
-                TaskManager.add(url, options = options, usePlugin = false)
+                try {
+                    TaskManager.add(url, options = options, usePlugin = false)
+                } catch (e: MeteredNotAllowedException) {
+                    showNew = false
+                    pendingMetered = Triple(url, options, false)
+                }
             }
         )
     }
 }
 
-/**
- * 顶部状态面板：白卡 + 超大速度数字。
- * 和任务卡是同一底色，靠字号和留白拉开层次，不再用深色块。
- */
 @Composable
 private fun StatusPanel(
+    collapsed: Boolean,
     speed: Long,
     active: Int,
     free: Long,
@@ -648,74 +734,136 @@ private fun StatusPanel(
     val actionable = canPause || canResume
     val (value, unit) = speedParts(speed)
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(CardBg)
-            .padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 16.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+    // 列表往上翻的时候收成一行，滚回顶部再展开。
+    // 同一个位置做淡入淡出 + 轻微上滑，高度由 SizeTransform 过渡，不会跳。
+    AnimatedContent(
+        targetState = collapsed,
+        transitionSpec = {
+            (fadeIn(tween(200)) + slideInVertically { -it / 8 })
+                .togetherWith(fadeOut(tween(140)))
+                .using(SizeTransform(clip = false))
+        },
+        label = "status-panel",
+    ) { mini ->
+        if (mini) {
+            // 收起态：一行，只留速度和活跃数
+            Row(
                 Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (active > 0) Done else TextSub.copy(alpha = 0.35f))
-            )
-            Spacer(Modifier.width(7.dp))
-            Text("实时吞吐", fontSize = 12.sp, color = TextSub)
-            Spacer(Modifier.weight(1f))
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(CardBg)
-                    .border(1.5.dp, DividerColor, CircleShape)
-                    .clickable(enabled = actionable) {
-                        if (canPause) onPauseAll() else onResumeAll()
-                    },
-                contentAlignment = Alignment.Center
+                    .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (canPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (canPause) "全部暂停" else "全部开始",
-                    tint = if (actionable) TextMain else TextSub.copy(alpha = 0.5f),
-                    modifier = Modifier.size(18.dp)
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (active > 0) Done else TextSub.copy(alpha = 0.35f))
                 )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = value,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextMain,
+                    letterSpacing = (-0.5).sp
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(text = unit, fontSize = 11.sp, color = TextSub)
+                Spacer(Modifier.weight(1f))
+                Text(text = "活跃 $active", fontSize = 11.sp, color = TextSub)
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .border(1.2.dp, DividerColor, CircleShape)
+                        .clickable(enabled = actionable) {
+                            if (canPause) onPauseAll() else onResumeAll()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (canPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (canPause) "全部暂停" else "全部开始",
+                        tint = if (actionable) TextMain else TextSub.copy(alpha = 0.5f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
-        }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(CardBg)
+                    .padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (active > 0) Done else TextSub.copy(alpha = 0.35f))
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text("实时吞吐", fontSize = 12.sp, color = TextSub)
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(CardBg)
+                            .border(1.5.dp, DividerColor, CircleShape)
+                            .clickable(enabled = actionable) {
+                                if (canPause) onPauseAll() else onResumeAll()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (canPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (canPause) "全部暂停" else "全部开始",
+                            tint = if (actionable) TextMain else TextSub.copy(alpha = 0.5f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
 
-        Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(2.dp))
 
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = value,
-                fontSize = 40.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextMain,
-                letterSpacing = (-1.6).sp
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = unit,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = TextSub,
-                modifier = Modifier.padding(bottom = 7.dp)
-            )
-        }
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = value,
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMain,
+                        letterSpacing = (-1.6).sp
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = unit,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSub,
+                        modifier = Modifier.padding(bottom = 7.dp)
+                    )
+                }
 
-        Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(10.dp))
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("活跃 $active", fontSize = 11.sp, color = TextSub)
-            Text("  ·  ", fontSize = 11.sp, color = TextSub.copy(alpha = 0.6f))
-            Text(
-                text = "剩余空间 ${if (free > 0) formatSize(free) else "--"}",
-                fontSize = 11.sp,
-                color = TextSub
-            )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("活跃 $active", fontSize = 11.sp, color = TextSub)
+                    Text("  ·  ", fontSize = 11.sp, color = TextSub.copy(alpha = 0.6f))
+                    Text(
+                        text = "剩余空间 ${if (free > 0) formatSize(free) else "--"}",
+                        fontSize = 11.sp,
+                        color = TextSub
+                    )
+                }
+            }
         }
     }
 }

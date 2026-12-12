@@ -26,6 +26,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.woodearth.downloader.core.TaskManager
+import com.woodearth.downloader.core.MeteredNotAllowedException
 import com.woodearth.downloader.core.TaskOptions
 import com.woodearth.downloader.core.plugin.Plugin
 import com.woodearth.downloader.core.plugin.PluginEngine
@@ -398,7 +399,7 @@ private class Bridge(
                 h.keys().asSequence().associateWith { k -> h.optString(k) }
             } ?: emptyMap()
 
-            val ok = runCatching {
+            val result = runCatching {
                 // 插件没自己给 Cookie 就补上会话里的——网盘直链离开登录态就是 403
                 val sessionCookie = PluginEngine.cookieHeader(
                     PluginManager.session(plugin.id)?.cookies ?: emptyMap(),
@@ -416,8 +417,17 @@ private class Bridge(
                     ),
                     usePlugin = false,
                 )
-            }.isSuccess
-            deliver(id, if (ok) "{\"ok\":true}" else err("推送失败"))
+            }
+            deliver(id, result.fold(
+                onSuccess = { "{\"ok\":true}" },
+                onFailure = { e ->
+                    err(if (e is MeteredNotAllowedException) {
+                        "仅 Wi-Fi 下载已开启，当前不是 Wi-Fi"
+                    } else {
+                        "推送失败"
+                    })
+                },
+            ))
         }
     }
 
