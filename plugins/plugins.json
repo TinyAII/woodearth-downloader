@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-12",
+  "updated": "2026-12-15",
   "plugins": [
     {
       "id": "quark-web",
@@ -75,11 +75,11 @@
     {
       "id": "shortvideo",
       "name": "短视频解析",
-      "version": 18,
+      "version": 19,
       "author": "WoodEarth",
       "desc": "支持抖音/快手/B 站/小红书/微博等。B 站短链与小红书短链本地展开，可免 Key 直连解析；推送自带浏览器 UA。",
-      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v18.wdplugin",
-      "sha256": "42e9e26f382e43bc8ffd99e5663e574147778fdf6f8e6853aaba1b6fcbf82a7e",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/shortvideo-v19.wdplugin",
+      "sha256": "ec351b835b6d2df80bcb34a12381a344a4b3fddfdc918fe35dd0ff798b0fe1bd",
       "minApp": "0.2.9",
       "tags": [
         "视频"
@@ -89,11 +89,11 @@
     {
       "id": "github-dl",
       "name": "GitHub 下载",
-      "version": 11,
+      "version": 12,
       "author": "WoodEarth",
       "desc": "浏览 GitHub Releases 并下载。修复版本点不动的问题，4 条线路并发测速。",
-      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/github-dl-v11.wdplugin",
-      "sha256": "72e85e6569bd1c3975c96638702cda78da0133a54bb42c37a45387207d001461",
+      "url": "https://gitee.com/ctsq/woodearth-downloader/releases/download/plugin-store/github-dl-v12.wdplugin",
+      "sha256": "b2b84ad7b916cd7752bf8e01ed8cfb1800a42b9ff6981a3a69d6f6640306e4cf",
       "minApp": "0.2.9",
       "tags": [
         "工具"
