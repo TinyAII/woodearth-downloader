@@ -787,6 +787,7 @@ internal fun permissionText(cap: String): String {
         lower == "download" -> "把文件推送到下载列表"
         lower == "login" -> "打开站点登录页，拿到登录状态"
         lower == "clipboard" -> "读写剪贴板"
+        lower == "session" -> "记住该插件的登录状态（Cookie）"
         else -> c
     }
 }
